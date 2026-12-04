@@ -72,3 +72,30 @@ FIREBASE_SERVICE_ACCOUNT_JSON={"type":"service_account",...}
 CORS_ORIGIN=*
 PORT=3000
 ```
+
+## Ride safety and realtime requirements
+
+- MongoDB must support transactions (Atlas or a replica set). Ride status changes,
+  booking fees, ledger entries, and referral payouts commit together.
+- WebSocket connections require `?token=<JWT>` at connection time. A connection
+  may subscribe only to rides belonging to that passenger or assigned driver;
+  subscription frames reuse the connection identity. Account status and token
+  expiration are rechecked every 30 seconds. The WebSocket process needs
+  `MONGODB_URI` as well as `JWT_SECRET` and `REDIS_URL`.
+- Booking transitions are `accepted -> arrived -> in_progress -> completed`.
+  Either participant may cancel before trip start. Shared rides still complete
+  when the driver reports arrival.
+
+### Isolated regression checks (PowerShell)
+
+These tests start a temporary MongoDB replica set, stub Redis publishing and
+reservation release, and disable push notifications. They do not use application
+credentials or a deployed database. The test dependency is installed outside the
+project; its first run may download MongoDB.
+
+```powershell
+npm install --prefix "$env:TEMP/movsikel-review-tests" --no-audit --no-fund mongodb-memory-server
+$env:MEMORY_SERVER_MODULE = "$env:TEMP/movsikel-review-tests/node_modules/mongodb-memory-server/index.js"
+npx tsx tests/review-regressions.mts
+npm run typecheck
+```

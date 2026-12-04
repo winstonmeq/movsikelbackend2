@@ -89,7 +89,7 @@ export const POST = withLogger(async function POST(req: NextRequest, context?: a
     // offered to them. (candidateDriverIds mirrors currentOfferDriverIds.)
     const offeredIds = ((existingRide as any).currentOfferDriverIds || []).map(String);
     const isOffered = offeredIds.includes(String(driverObjectId));
-    if (offeredIds.length > 0 && !isOffered && !allowOpenRideAccept()) {
+    if (!isOffered && !allowOpenRideAccept()) {
       return fail('This ride is no longer offered to you', 409);
     }
 
@@ -105,7 +105,11 @@ export const POST = withLogger(async function POST(req: NextRequest, context?: a
     const ride = await Ride.findOneAndUpdate(
       {
         _id: new mongoose.Types.ObjectId(rideId),
-        status: 'requested'
+        status: 'requested',
+        ...(!allowOpenRideAccept() ? {
+          currentOfferDriverIds: driverObjectId,
+          offerExpiresAt: { $gt: new Date() }
+        } : {})
       },
       {
         driverId: driverObjectId,

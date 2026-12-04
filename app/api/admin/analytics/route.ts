@@ -1,13 +1,13 @@
 import { NextRequest } from 'next/server';
 import mongoose from 'mongoose';
 import { connectDb } from '@/lib/db';
-import { ok } from '@/lib/http';
+import { okNoStore } from '@/lib/http';
 import { withAdmin } from '@/lib/admin';
 import { withLogger } from '@/lib/logger';
 import { User } from '@/models/User';
 import { Ride } from '@/models/Ride';
 import { DriverSession } from '@/models/DriverSession';
-import { onlineDriverFilter } from '@/lib/account';
+import { isDriverOnline, onlineFreshnessMs } from '@/lib/account';
 
 export const GET = withLogger(async function GET(req: NextRequest) {
   return withAdmin(req, async () => {
@@ -39,20 +39,26 @@ export const GET = withLogger(async function GET(req: NextRequest) {
     const sessions = await DriverSession.find({
       driverId: { $in: driverIds },
       $or: [
-        { startedAt: { $gte: startDate } },
+        { endedAt: { $gte: startDate } },
         { endedAt: null } // Include active ongoing sessions
       ]
     }).lean();
 
-    // Group session duration by driverId (in seconds)
+    // Clip shifts to the selected period and the last confirmed contact's
+    // timeout. An open session must not accumulate hours during a disconnect.
+    const driverMap = new Map(drivers.map((d) => [String(d._id), d]));
     const driverOnlineSecondsMap = new Map<string, number>();
     for (const s of sessions) {
       const dId = String(s.driverId);
-      let sec = s.durationSeconds || 0;
-      if (!s.endedAt) {
-        // Active ongoing session: calculate time up to now
-        sec = Math.max(0, Math.round((now.getTime() - new Date(s.startedAt).getTime()) / 1000));
-      }
+      const driver = driverMap.get(dId);
+      const heartbeat = Math.max(
+        new Date(s.lastHeartbeatAt || s.startedAt).getTime(),
+        driver?.lastSeenAt ? new Date(driver.lastSeenAt).getTime() : 0
+      );
+      const end = s.endedAt ? new Date(s.endedAt).getTime()
+        : Math.min(now.getTime(), heartbeat + onlineFreshnessMs());
+      const start = Math.max(startDate.getTime(), new Date(s.startedAt).getTime());
+      const sec = Math.max(0, Math.round((Math.min(end, now.getTime()) - start) / 1000));
       driverOnlineSecondsMap.set(dId, (driverOnlineSecondsMap.get(dId) || 0) + sec);
     }
 
@@ -116,7 +122,7 @@ export const GET = withLogger(async function GET(req: NextRequest) {
         plateNumber: d.plateNumber || '',
         tricycleNumber: d.tricycleNumber || '',
         status: d.status,
-        isOnline: Boolean(d.online),
+        isOnline: isDriverOnline(d, now),
         onlineSeconds: onlineSec,
         onlineHours: totalHours,
         totalRides,
@@ -227,13 +233,13 @@ export const GET = withLogger(async function GET(req: NextRequest) {
       driverStats.reduce((sum, d) => sum + d.onlineHours, 0) * 10
     ) / 10;
     const activeDriverCount = driverStats.filter((d) => d.onlineHours > 0 || d.totalRides > 0).length;
-    const onlineDriversNow = await User.countDocuments({ role: 'driver', ...onlineDriverFilter() });
+    const onlineDriversNow = driverStats.filter((d) => d.isOnline).length;
     const totalBookings = driverStats.reduce((sum, d) => sum + d.totalRides, 0);
     const totalCompleted = driverStats.reduce((sum, d) => sum + d.completedRides, 0);
     const overallCompletionRate = totalBookings > 0 ? Math.round((totalCompleted / totalBookings) * 100) : 0;
     const totalRevenue = driverStats.reduce((sum, d) => sum + d.totalEarnings, 0);
 
-    return ok({
+    return okNoStore({
       period,
       summary: {
         totalDriverHours,

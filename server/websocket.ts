@@ -1,27 +1,11 @@
 import 'dotenv/config';
 import { WebSocketServer, WebSocket } from 'ws';
 import Redis from 'ioredis';
-import { jwtVerify } from 'jose';
+import { connectDb } from '../lib/db';
+import { authorizeRide, verifyAuthToken } from '../lib/wsAuthorization';
 
 const WS_PORT = Number(process.env.WS_PORT || 4001);
 const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
-const JWT_SECRET = process.env.JWT_SECRET;
-
-const encoder = new TextEncoder();
-function getSecret() {
-  if (!JWT_SECRET) throw new Error('Missing JWT_SECRET');
-  return encoder.encode(JWT_SECRET);
-}
-
-async function verifyAuthToken(token: string): Promise<boolean> {
-  if (!token) return false;
-  try {
-    await jwtVerify(token, getSecret());
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 // Track connections per rideId: Map<rideId, Set<WebSocket>>
 const rideRooms = new Map<string, Set<WebSocket>>();
@@ -90,6 +74,7 @@ function unsubscribeSocket(ws: WebSocket) {
 }
 
 async function startServer() {
+  await connectDb();
   await redisSub.connect().catch((err) => {
     console.warn('[WS] Redis subscriber initial connect warning:', err.message);
   });
@@ -98,56 +83,65 @@ async function startServer() {
     console.log(`[WebSocket Server] Running on port ${WS_PORT} (Redis Pub/Sub active)`);
   });
 
-  wss.on('connection', async (ws: WebSocket, req) => {
-    // Parse query params: /ws?rideId=...&token=...
+  wss.on('connection', (ws: WebSocket, req) => {
     const url = new URL(req.url || '', `http://${req.headers.host || 'localhost'}`);
-    const token = url.searchParams.get('token');
+    const token = url.searchParams.get('token') || '';
     const initialRideId = url.searchParams.get('rideId');
+    let closed = false;
 
-    // Authenticate token if provided
-    if (token) {
-      const isValid = await verifyAuthToken(token);
-      if (!isValid) {
-        ws.send(JSON.stringify({ event: 'error', message: 'Unauthorized: Invalid token' }));
-        ws.close(4001, 'Unauthorized');
-        return;
+    function reject() {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ event: 'error', message: 'Unauthorized or forbidden' }));
+        ws.close(4001, 'Unauthorized or forbidden');
       }
+      closed = true;
+      unsubscribeSocket(ws);
     }
 
-    if (initialRideId) {
-      subscribeSocketToRide(ws, initialRideId);
-      ws.send(JSON.stringify({ event: 'subscribed', rideId: initialRideId }));
+    async function subscribe(rideId: string) {
+      await authorizeRide(token, rideId);
+      if (closed || ws.readyState !== WebSocket.OPEN) return;
+      subscribeSocketToRide(ws, rideId);
+      ws.send(JSON.stringify({ event: 'subscribed', rideId }));
     }
 
-    // Handle incoming messages from client (subscribe, ping)
-    ws.on('message', async (raw) => {
-      try {
-        const payload = JSON.parse(raw.toString());
-        if (payload.action === 'subscribe' && payload.rideId) {
-          if (payload.token) {
-            const valid = await verifyAuthToken(payload.token);
-            if (!valid) {
-              ws.send(JSON.stringify({ event: 'error', message: 'Unauthorized' }));
-              return;
-            }
-          }
-          subscribeSocketToRide(ws, String(payload.rideId));
-          ws.send(JSON.stringify({ event: 'subscribed', rideId: payload.rideId }));
-        } else if (payload.action === 'ping') {
+    // Serialize authentication and subscriptions so messages cannot bypass a
+    // pending connection check or race a previous subscription.
+    let pending = (async () => {
+      await verifyAuthToken(token);
+      if (initialRideId) await subscribe(initialRideId);
+    })().catch(reject);
+
+    ws.on('message', (raw) => {
+      pending = pending.then(async () => {
+        if (closed) return;
+        let payload;
+        try { payload = JSON.parse(raw.toString()); } catch { return; }
+        if (payload?.action === 'subscribe' && typeof payload.rideId === 'string') {
+          await subscribe(payload.rideId);
+        } else if (payload?.action === 'ping' && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ event: 'pong', timestamp: Date.now() }));
         }
-      } catch {
-        // Ignore malformed client frames
-      }
+      }).catch(reject);
     });
 
+    // Recheck account status and token expiration on long-lived connections.
+    const authCheck = setInterval(() => {
+      pending = pending.then(async () => {
+        if (closed) return;
+        const rideId = socketToRide.get(ws);
+        if (rideId) await authorizeRide(token, rideId);
+        else await verifyAuthToken(token);
+      }).catch(reject);
+    }, 30000);
     ws.on('close', () => {
+      closed = true;
+      clearInterval(authCheck);
       unsubscribeSocket(ws);
     });
-
-    ws.on('error', (err) => {
-      console.error('[WS Client Error]:', err.message);
-      unsubscribeSocket(ws);
+    ws.on('error', () => {
+      clearInterval(authCheck);
+      reject();
     });
   });
 

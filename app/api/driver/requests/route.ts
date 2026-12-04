@@ -7,6 +7,7 @@ import { progressDispatchIfNeeded } from '@/lib/dispatch';
 import { withLogger } from '@/lib/logger';
 import { Ride } from '@/models/Ride';
 import { User } from '@/models/User';
+import { recordDriverPresence } from '@/lib/driverPresence';
 
 export const GET = withLogger(async function GET(req: NextRequest) {
   try {
@@ -32,7 +33,8 @@ export const GET = withLogger(async function GET(req: NextRequest) {
     // could never recover without manually toggling online again. The freshness
     // window's real job is to drop drivers whose app is CLOSED (not polling at
     // all) — not to lock out a driver who is clearly present and polling.
-    await User.updateOne({ _id: auth.sub }, { $set: { lastSeenAt: new Date() } });
+    const presentDriver = await recordDriverPresence(auth.sub, {});
+    if (!presentDriver?.online) return ok({ rides: [], online: false });
 
     // Lazy dispatch progression: advance any requested ride whose current offer
     // window has expired. This is what moves an unaccepted ride from one driver

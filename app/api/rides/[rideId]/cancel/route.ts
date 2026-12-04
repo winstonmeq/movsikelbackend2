@@ -30,12 +30,12 @@ export const POST = withLogger(async function POST(req: NextRequest, context?: a
     if (existingRide.status === 'completed') return fail('Completed rides cannot be cancelled', 409);
     if (existingRide.status === 'in_progress') return fail('Ride already in progress and cannot be cancelled from the passenger app', 409);
 
-    // Atomically transition status to cancelled only if it is still requested or accepted
+    // Atomically transition status to cancelled only before the trip starts
     const ride = await Ride.findOneAndUpdate(
       {
         _id: new mongoose.Types.ObjectId(rideId),
         passengerId: new mongoose.Types.ObjectId(auth.sub),
-        status: { $in: ['requested', 'accepted'] }
+        status: { $in: ['requested', 'accepted', 'arrived'] }
       },
       {
         $set: {

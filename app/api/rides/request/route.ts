@@ -11,6 +11,7 @@ import { startDispatch, buildDispatchQueueWithExpansion, dispatchSearchRadiusMet
 import '@/lib/dispatchWorker'; // self-starts the background progression timer (VPS)
 import { User } from '@/models/User';
 import { Ride } from '@/models/Ride';
+import { calculateFare, getFareConfig } from '@/lib/fare';
 
 import { withLogger } from '@/lib/logger';
 
@@ -33,12 +34,6 @@ const schema = z.object({
   durationSeconds: z.number().optional(),
   searchRadiusMeters: z.number().min(100).max(50000).optional()
 });
-
-function estimateFare(distanceMeters?: number) {
-  const perKm = Number(process.env.PER_KM_FARE_PHP || 2);
-  const km = Math.max((distanceMeters || 0) / 1000, 0.1);
-  return Math.round(km * perKm * 100) / 100;
-}
 
 function cleanMoney(value: number) {
   return Math.round(value * 100) / 100;
@@ -113,7 +108,6 @@ export const POST = withLogger(async function POST(req: NextRequest) {
       searchExpanded = onlineDrivers.length > 0;
     }
 
-    const fareEstimate = estimateFare(body.distanceMeters);
     if (body.rideType === 'book' && (!body.offeredFare || body.offeredFare <= 0)) {
       return fail('Fare offer is required for Booking Ride.');
     }
@@ -122,6 +116,13 @@ export const POST = withLogger(async function POST(req: NextRequest) {
     }
     const offeredFare = body.rideType === 'book' && body.offeredFare ? cleanMoney(body.offeredFare) : undefined;
     const passengerCount = body.passengerCount;
+
+    // Suggested fare from the admin-set fare rules (see lib/fare.ts).
+    const fareBreakdown = calculateFare(
+      { distanceMeters: body.distanceMeters || 0, passengerCount },
+      await getFareConfig()
+    );
+    const fareEstimate = fareBreakdown.totalFare;
 
     const dispatchQueue = candidateDriverIds;
 
@@ -133,6 +134,7 @@ export const POST = withLogger(async function POST(req: NextRequest) {
       rideType: body.rideType,
       passengerCount,
       fareEstimate,
+      fareBreakdown,
       offeredFare,
       distanceMeters: body.distanceMeters,
       durationSeconds: body.durationSeconds,

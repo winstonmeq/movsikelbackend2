@@ -11,6 +11,7 @@ import { User } from '@/models/User';
 import { computeFee, REFERRAL_BONUS } from '@/lib/fareScheme';
 import { creditWallet, debitWallet } from '@/lib/wallet';
 import redis from '@/lib/redis';
+import { transitionPredecessors } from '@/lib/rideTransitions';
 void User; // register User schema for .populate()
 
 const allowedStatuses: RideStatus[] = ['arrived', 'in_progress', 'completed', 'cancelled'];
@@ -62,67 +63,63 @@ export const POST = withLogger(async function POST(req: NextRequest, context?: a
       }
     }
 
-    // Atomically transition the ride status. Only the request that successfully transitions
-    // from a non-terminal status to completed is permitted to debit the wallet or trigger bonuses.
-    const ride = await Ride.findOneAndUpdate(
-      {
-        _id: new mongoose.Types.ObjectId(rideId),
-        driverId: new mongoose.Types.ObjectId(auth.sub),
-        status: { $nin: ['completed', 'cancelled'] }
-      },
-      updates,
-      { returnDocument: 'after' }
-    )
-      .populate('passengerId', 'name phone')
-      .lean();
-
-    if (!ride) return fail('Ride not found or already completed/cancelled', 409);
-
-    // ── Wallet: deduct the booking fee only after status transition was committed ──
-    if (nextStatus === 'completed' && (existingRide as any).rideType === 'book') {
-      if (feeToCharge > 0) {
-        await debitWallet({
-          driverId: auth.sub,
-          amount: feeToCharge,
-          type: 'fee',
-          description: feeDescription,
-          rideId,
-        });
-
-        emitToUser(auth.sub, 'wallet:update', {
-          fee: feeToCharge,
-          fare,
-        }, {
-          title: 'Booking fee deducted',
-          body: `₱${feeToCharge.toFixed(2)} platform fee deducted for your ₱${fare} ride.`,
-        });
-      }
-
-      // ── Referral bonus: atomically flag driver so bonus is credited exactly once ──
-      const driverBeforeUpdate = await User.findOneAndUpdate(
+    const predecessors = transitionPredecessors(existingRide.rideType, requestedStatus);
+    // Every monetary write shares the ride transition's transaction. Notifications
+    // happen only after commit, since MongoDB may retry the callback.
+    const result = await mongoose.connection.transaction(async (session) => {
+      const ride = await Ride.findOneAndUpdate(
         {
-          _id: new mongoose.Types.ObjectId(auth.sub),
-          referredBy: { $exists: true, $ne: null },
-          referralBonusPaid: { $ne: true }
+          _id: new mongoose.Types.ObjectId(rideId),
+          driverId: new mongoose.Types.ObjectId(auth.sub),
+          status: { $in: predecessors }
         },
-        { $set: { referralBonusPaid: true } }
-      ).select('referredBy').lean();
+        updates,
+        { returnDocument: 'after', session }
+      ).populate('passengerId', 'name phone').lean();
+      if (!ride) return null;
 
-      if (driverBeforeUpdate && (driverBeforeUpdate as any).referredBy) {
-        const referrerId = String((driverBeforeUpdate as any).referredBy);
-        await creditWallet({
-          driverId: referrerId,
-          amount: REFERRAL_BONUS,
-          type: 'referral_bonus',
-          description: `Referral bonus — ${auth.name || 'your recruit'} completed their first booking`,
-          rideId,
-        });
-
-        emitToUser(referrerId, 'wallet:update', { referralBonus: REFERRAL_BONUS }, {
-          title: 'Referral bonus!',
-          body: `₱${REFERRAL_BONUS} added — your recruit completed their first booking ride.`,
-        });
+      let referrerId: string | undefined;
+      if (nextStatus === 'completed' && existingRide.rideType === 'book') {
+        if (feeToCharge > 0) {
+          await debitWallet({
+            driverId: auth.sub, amount: feeToCharge, type: 'fee',
+            description: feeDescription, rideId, session
+          });
+        }
+        const driverBeforeUpdate = await User.findOneAndUpdate(
+          {
+            _id: new mongoose.Types.ObjectId(auth.sub),
+            referredBy: { $exists: true, $ne: null },
+            referralBonusPaid: { $ne: true }
+          },
+          { $set: { referralBonusPaid: true } },
+          { session, returnDocument: 'before' }
+        ).select('referredBy').lean();
+        if (driverBeforeUpdate?.referredBy) {
+          referrerId = String(driverBeforeUpdate.referredBy);
+          await creditWallet({
+            driverId: referrerId, amount: REFERRAL_BONUS, type: 'referral_bonus',
+            description: `Referral bonus ? ${auth.name || 'your recruit'} completed their first booking`,
+            rideId, session
+          });
+        }
       }
+      return { ride, referrerId };
+    });
+    if (!result) return fail('Ride status transition is no longer allowed', 409);
+    const { ride, referrerId } = result;
+
+    if (feeToCharge > 0) {
+      emitToUser(auth.sub, 'wallet:update', { fee: feeToCharge, fare }, {
+        title: 'Booking fee deducted',
+        body: `?${feeToCharge.toFixed(2)} platform fee deducted for your ?${fare} ride.`
+      });
+    }
+    if (referrerId) {
+      emitToUser(referrerId, 'wallet:update', { referralBonus: REFERRAL_BONUS }, {
+        title: 'Referral bonus!',
+        body: `?${REFERRAL_BONUS} added ? your recruit completed their first booking ride.`
+      });
     }
 
     const update = { ride };

@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import type { FareQuote } from '@/lib/fare';
 
 export type RideType = 'shared' | 'book';
 
@@ -42,6 +43,8 @@ export interface IRide {
   rideType: RideType;
   passengerCount?: number;
   fareEstimate: number;
+  // How fareEstimate was computed, saved when the ride is requested (lib/fare.ts)
+  fareBreakdown?: FareQuote;
   offeredFare?: number;
   distanceMeters?: number;
   durationSeconds?: number;
@@ -99,6 +102,21 @@ const dispatchMetricsSchema = new mongoose.Schema<IRideDispatchMetrics>(
   { _id: false }
 );
 
+const fareBreakdownSchema = new mongoose.Schema<FareQuote>(
+  {
+    appliedFuelPrice: { type: Number },
+    isCustomFuelUsed: { type: Boolean },
+    baseFare: { type: Number },
+    baseDistanceMeters: { type: Number },
+    billableExtraKm: { type: Number },
+    succeedingKmRate: { type: Number },
+    perPassengerFare: { type: Number },
+    passengerCount: { type: Number },
+    totalFare: { type: Number }
+  },
+  { _id: false }
+);
+
 const rideSchema = new mongoose.Schema<IRide>(
   {
     passengerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
@@ -119,6 +137,7 @@ const rideSchema = new mongoose.Schema<IRide>(
     },
     passengerCount: { type: Number, min: 1 },
     fareEstimate: { type: Number, required: true },
+    fareBreakdown: { type: fareBreakdownSchema, default: undefined },
     offeredFare: { type: Number },
     distanceMeters: { type: Number },
     durationSeconds: { type: Number },

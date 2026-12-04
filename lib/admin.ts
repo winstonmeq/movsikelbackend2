@@ -1,17 +1,13 @@
 import type { NextRequest } from 'next/server';
 import { getAdminUser } from '@/lib/auth';
 import { fail } from '@/lib/http';
-import { onlineFreshnessMs } from '@/lib/account';
+import { isDriverOnline } from '@/lib/account';
 
 /** Serializes a user document for admin views (never exposes passwordHash). */
 export function publicUserForAdmin(user: any) {
   if (!user) return null;
   const loc = user.currentLocation?.coordinates;
-  const freshWindow = new Date(Date.now() - onlineFreshnessMs());
-  const isOnline =
-    user.online === true &&
-    user.lastSeenAt != null &&
-    new Date(user.lastSeenAt) >= freshWindow;
+  const isOnline = isDriverOnline(user);
   return {
     id: String(user._id),
     name: user.name,

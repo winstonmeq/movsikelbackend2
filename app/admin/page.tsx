@@ -44,7 +44,7 @@ type PageMeta = {
 export default function AdminDashboard() {
   const router = useRouter();
   const [ready, setReady] = useState(false);
-  const [tab, setTab] = useState<'overview' | 'users' | 'rides' | 'livemap' | 'ads' | 'wallet' | 'ratings' | 'analytics'>('overview');
+  const [tab, setTab] = useState<'overview' | 'users' | 'rides' | 'livemap' | 'ads' | 'wallet' | 'ratings' | 'analytics' | 'pricing'>('overview');
 
   useEffect(() => {
     if (!getToken()) {
@@ -96,6 +96,7 @@ export default function AdminDashboard() {
             { label: 'Ads', value: 'ads' },
             { label: 'Wallet', value: 'wallet' },
             { label: 'Ratings', value: 'ratings' },
+            { label: 'Pricing', value: 'pricing' },
           ]}
         />
       </div>
@@ -108,6 +109,7 @@ export default function AdminDashboard() {
       {tab === 'ads' && <Ads />}
       {tab === 'wallet' && <Wallet />}
       {tab === 'ratings' && <Ratings />}
+      {tab === 'pricing' && <Pricing />}
     </div>
   );
 }
@@ -1670,23 +1672,33 @@ function Analytics() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const loadData = useCallback((selectedPeriod: string) => {
-    setLoading(true);
-    setError('');
-    adminFetch<AnalyticsResponse>(`/api/admin/analytics?period=${selectedPeriod}`)
-      .then((res) => {
-        setData(res);
-        setLoading(false);
-      })
-      .catch((err) => {
-        setError(err.message || 'Failed to load analytics');
-        setLoading(false);
-      });
-  }, []);
-
   useEffect(() => {
-    loadData(period);
-  }, [loadData, period]);
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    setLoading(true);
+    setData(null);
+    async function refresh() {
+      try {
+        const res = await adminFetch<AnalyticsResponse>(`/api/admin/analytics?period=${period}`, {
+          signal: controller.signal, cache: 'no-store'
+        });
+        if (controller.signal.aborted) return;
+        setData(res);
+        setError('');
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setData(null);
+        setError(err instanceof Error ? err.message : 'Failed to load analytics');
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          timer = setTimeout(refresh, 10000);
+        }
+      }
+    }
+    void refresh();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [period]);
 
   const periods = [
     { label: 'Today', value: 'today' },
@@ -1730,7 +1742,7 @@ function Analytics() {
         <div>
           <h2 style={{ margin: 0, fontSize: 18 }}>Activity & Performance Analytics</h2>
           <p style={{ margin: '3px 0 0', color: colors.muted, fontSize: 13 }}>
-            Monitor driver online hours, ride metrics, and passenger demand.
+            Monitor driver online hours, ride metrics, and passenger demand. Refreshes every 10 seconds; online status expires when driver heartbeats stop.
           </p>
         </div>
 
@@ -2117,6 +2129,211 @@ function Analytics() {
           </div>
         </Card>
       )}
+    </div>
+  );
+}
+
+// ── Pricing Section ──────────────────────────────────────────────────────────
+// Edits the tricycle fare rules (lib/fare.ts). The mobile apps read them from
+// GET /api/fare, so a save here changes the suggested fare in the apps.
+
+type FuelBracket = { minFuelPrice: number; baseFare: number; succeedingKmRate: number };
+type FareSettings = {
+  activeFuelPrice: number | null; // null = standard rate (first bracket)
+  baseDistanceMeters: number;
+  roundUpSucceedingKm: boolean;
+  fuelBrackets: FuelBracket[];
+  updatedAt: string | null;
+};
+type FareQuote = { perPassengerFare: number; billableExtraKm: number; baseFare: number; succeedingKmRate: number };
+
+const PREVIEW_DISTANCES_METERS = [700, 1000, 2400, 5000];
+
+function Pricing() {
+  const [settings, setSettings] = useState<FareSettings | null>(null);
+  const [preview, setPreview] = useState<{ meters: number; quote: FareQuote }[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+
+  const loadPreview = useCallback(async () => {
+    const rows = await Promise.all(
+      PREVIEW_DISTANCES_METERS.map(async (meters) => {
+        const data = await adminFetch<{ quote: FareQuote }>(`/api/fare?distanceMeters=${meters}`);
+        return { meters, quote: data.quote };
+      })
+    );
+    setPreview(rows);
+  }, []);
+
+  const load = useCallback(async () => {
+    setError('');
+    try {
+      const data = await adminFetch<{ settings: FareSettings }>('/api/admin/settings/fare');
+      setSettings(data.settings);
+      await loadPreview();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to load');
+    }
+  }, [loadPreview]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  function updateBracket(index: number, field: keyof FuelBracket, value: number) {
+    if (!settings) return;
+    const fuelBrackets = settings.fuelBrackets.map((b, i) => (i === index ? { ...b, [field]: value } : b));
+    setSettings({ ...settings, fuelBrackets });
+  }
+
+  function addBracket() {
+    if (!settings) return;
+    const last = settings.fuelBrackets[settings.fuelBrackets.length - 1];
+    const next = last
+      ? { minFuelPrice: last.minFuelPrice + 10, baseFare: last.baseFare + 1, succeedingKmRate: last.succeedingKmRate }
+      : { minFuelPrice: 0, baseFare: 15, succeedingKmRate: 2 };
+    setSettings({ ...settings, fuelBrackets: [...settings.fuelBrackets, next] });
+  }
+
+  function removeBracket(index: number) {
+    if (!settings) return;
+    setSettings({ ...settings, fuelBrackets: settings.fuelBrackets.filter((_, i) => i !== index) });
+  }
+
+  async function save() {
+    if (!settings) return;
+    setSaving(true);
+    setError('');
+    setMessage('');
+    try {
+      const { updatedAt, ...body } = settings;
+      const data = await adminFetch<{ settings: FareSettings }>('/api/admin/settings/fare', {
+        method: 'PUT',
+        body: JSON.stringify(body)
+      });
+      setSettings(data.settings);
+      await loadPreview();
+      setMessage('Saved. The apps will use the new fares right away.');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to save');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (!settings) {
+    return <Card>{error ? <span style={{ color: colors.danger }}>{error}</span> : 'Loading…'}</Card>;
+  }
+
+  const numberInput = (value: number, onChange: (v: number) => void, step = '0.01') => (
+    <Input type="number" step={step} min="0" value={value} onChange={(e) => onChange(Number(e.target.value))} />
+  );
+
+  return (
+    <div>
+      <Card style={{ marginBottom: 16 }}>
+        <strong>Tricycle fares (Kidapawan City Ordinance No. 1347 s. 2022)</strong>
+        <p style={{ margin: '4px 0 0', color: colors.muted, fontSize: 13 }}>
+          Fare per passenger = base fare (first {settings.baseDistanceMeters / 1000} km) + extra km × succeeding km rate.
+          The fuel bracket is picked by the active fuel price. Passengers see this as a suggested fare and can still
+          offer a different amount.
+        </p>
+        {settings.updatedAt && (
+          <p style={{ margin: '6px 0 0', color: colors.muted, fontSize: 12 }}>
+            Last saved: {new Date(settings.updatedAt).toLocaleString()}
+          </p>
+        )}
+      </Card>
+
+      {error && <Card style={{ color: colors.danger, marginBottom: 12 }}>{error}</Card>}
+      {message && <Card style={{ color: colors.ok, marginBottom: 12 }}>{message}</Card>}
+
+      <Card style={{ marginBottom: 16 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+          <Field label="Active fuel price (₱ per liter) — optional">
+            <Input
+              type="number"
+              step="0.01"
+              min="0"
+              placeholder="Not set — standard rate"
+              value={settings.activeFuelPrice ?? ''}
+              onChange={(e) =>
+                setSettings({ ...settings, activeFuelPrice: e.target.value === '' ? null : Number(e.target.value) })
+              }
+            />
+            <div style={{ fontSize: 12, color: colors.muted, marginTop: 4 }}>
+              Leave empty to use the standard rate (the first bracket below).
+            </div>
+          </Field>
+          <Field label="Base fare covers (meters)">
+            {numberInput(settings.baseDistanceMeters, (v) => setSettings({ ...settings, baseDistanceMeters: v }), '1')}
+          </Field>
+        </div>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 14 }}>
+          <input
+            type="checkbox"
+            checked={settings.roundUpSucceedingKm}
+            onChange={(e) => setSettings({ ...settings, roundUpSucceedingKm: e.target.checked })}
+          />
+          Round extra distance up to whole km (standard taripa)
+        </label>
+      </Card>
+
+      <Card style={{ padding: 0, overflow: 'hidden', marginBottom: 16 }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 14 }}>
+          <thead>
+            <tr style={{ background: '#f8fafc', textAlign: 'left' }}>
+              <Th>Fuel price from (₱/L)</Th>
+              <Th>Base fare (₱)</Th>
+              <Th>Each extra km (₱)</Th>
+              <Th> </Th>
+            </tr>
+          </thead>
+          <tbody>
+            {settings.fuelBrackets.map((b, i) => (
+              <tr key={i} style={{ borderTop: `1px solid ${colors.border}` }}>
+                <Td>{numberInput(b.minFuelPrice, (v) => updateBracket(i, 'minFuelPrice', v))}</Td>
+                <Td>{numberInput(b.baseFare, (v) => updateBracket(i, 'baseFare', v))}</Td>
+                <Td>{numberInput(b.succeedingKmRate, (v) => updateBracket(i, 'succeedingKmRate', v))}</Td>
+                <Td>
+                  <Button variant="ghost" onClick={() => removeBracket(i)} disabled={settings.fuelBrackets.length <= 1}>
+                    Remove
+                  </Button>
+                </Td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div style={{ padding: 12, display: 'flex', gap: 8, justifyContent: 'space-between' }}>
+          <Button variant="ghost" onClick={addBracket}>+ Add bracket</Button>
+          <Button onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save fares'}</Button>
+        </div>
+      </Card>
+
+      <Card style={{ padding: 0, overflow: 'hidden' }}>
+        <div style={{ padding: '12px 14px', fontWeight: 600 }}>Preview (saved settings, 1 passenger)</div>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 14 }}>
+          <thead>
+            <tr style={{ background: '#f8fafc', textAlign: 'left' }}>
+              <Th>Distance</Th>
+              <Th>Calculation</Th>
+              <Th>Fare</Th>
+            </tr>
+          </thead>
+          <tbody>
+            {preview.map(({ meters, quote }) => (
+              <tr key={meters} style={{ borderTop: `1px solid ${colors.border}` }}>
+                <Td>{(meters / 1000).toFixed(1)} km</Td>
+                <Td style={{ color: colors.muted }}>
+                  {peso(quote.baseFare)} + {quote.billableExtraKm} km × {peso(quote.succeedingKmRate)}
+                </Td>
+                <Td><strong>{peso(quote.perPassengerFare)}</strong></Td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Card>
     </div>
   );
 }

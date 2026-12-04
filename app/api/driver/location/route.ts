@@ -7,7 +7,7 @@ import { isValidLatLng, toPoint } from '@/lib/geo';
 import { emitToUser } from '@/lib/realtime';
 import { withLogger } from '@/lib/logger';
 import redis, { setDriverLocation, deleteDriverLocation } from '@/lib/redis';
-import { User } from '@/models/User';
+import { recordDriverPresence } from '@/lib/driverPresence';
 import { Ride } from '@/models/Ride';
 
 const schema = z.object({
@@ -36,15 +36,11 @@ export const POST = withLogger(async function POST(req: NextRequest) {
     // A location ping only refreshes lastSeenAt, so a driver who never went
     // online won't appear online, and online is treated as fresh (see the
     // 2-minute window applied in admin/dispatch queries).
-    const driver = await User.findByIdAndUpdate(
-      auth.sub,
-      {
-        currentLocation: toPoint({ lat: body.lat, lng: body.lng }),
-        heading: body.heading,
-        lastSeenAt: new Date()
-      },
-      { returnDocument: 'after' }
-    ).select('name phone vehicleType plateNumber tricycleNumber currentLocation heading online');
+    const driver = await recordDriverPresence(auth.sub, {
+      currentLocation: toPoint({ lat: body.lat, lng: body.lng }),
+      heading: body.heading
+    });
+    if (!driver) return fail('Driver not found', 404);
 
     // Only expose the driver on the live map while they are actually online.
     // If they're offline (toggled off but app still open and pinging GPS), keep

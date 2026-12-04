@@ -4,7 +4,13 @@ import { User } from '@/models/User';
 
 /** A driver counts as online only if online:true AND seen within this window. */
 export function onlineFreshnessMs() {
-  return Number(process.env.DRIVER_ONLINE_WINDOW_MS || 120000); // 2 minutes
+  const configured = Number(process.env.DRIVER_ONLINE_WINDOW_MS || 120000);
+  return Number.isFinite(configured) && configured > 0 ? configured : 120000;
+}
+
+export function isDriverOnline(driver: { online?: boolean; lastSeenAt?: Date | string | null }, now = new Date()) {
+  return driver.online === true && driver.lastSeenAt != null &&
+    new Date(driver.lastSeenAt).getTime() >= now.getTime() - onlineFreshnessMs();
 }
 
 /** A Mongo filter fragment matching drivers that are genuinely online now. */
