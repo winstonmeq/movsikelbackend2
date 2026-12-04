@@ -13,6 +13,7 @@ import { User } from '@/models/User';
 import { Ride } from '@/models/Ride';
 import { calculateFare, getFareConfig } from '@/lib/fare';
 import { findRoadRoute, RoutingError } from '@/lib/routing';
+import { applyLandmarkToLocation } from '@/lib/landmarks';
 
 import { withLogger } from '@/lib/logger';
 
@@ -31,6 +32,7 @@ const schema = z.object({
   rideType: z.enum(['shared', 'book']).default('book'),
   offeredFare: z.number().positive().optional(),
   passengerCount: z.number().int().min(1, 'Number of passengers must be at least 1.').optional(),
+  passengerNote: z.string().trim().max(200).optional(),
   distanceMeters: z.number().nonnegative().optional(),
   durationSeconds: z.number().nonnegative().optional(),
   searchRadiusMeters: z.number().min(100).max(50000).optional()
@@ -134,13 +136,19 @@ export const POST = withLogger(async function POST(req: NextRequest) {
 
     const dispatchQueue = candidateDriverIds;
 
+    const [resolvedPickup, resolvedDestination] = await Promise.all([
+      applyLandmarkToLocation(body.pickup),
+      applyLandmarkToLocation(body.destination)
+    ]);
+
     const ride = await Ride.create({
       passengerId: new mongoose.Types.ObjectId(auth.sub),
-      pickup: body.pickup,
-      destination: body.destination,
+      pickup: resolvedPickup,
+      destination: resolvedDestination,
       status: 'requested',
       rideType: body.rideType,
       passengerCount,
+      passengerNote: body.passengerNote || undefined,
       fareEstimate,
       fareBreakdown,
       offeredFare,

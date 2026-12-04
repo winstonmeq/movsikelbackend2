@@ -23,7 +23,7 @@ export default function RoadNetworkPage() {
 
   return (
     <div style={{ maxWidth: 1400, margin: '0 auto', padding: '20px 16px' }}>
-      <div style={{ marginBottom: 12 }}>
+      <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
         <Button
           variant="ghost"
           onClick={() => {
@@ -32,6 +32,15 @@ export default function RoadNetworkPage() {
           }}
         >
           ← Back to Admin
+        </Button>
+        <Button
+          variant="ghost"
+          onClick={() => {
+            if (dirty && !window.confirm('Discard unapplied road changes?')) return;
+            router.push('/landmarks');
+          }}
+        >
+          Landmark Manager
         </Button>
       </div>
       <RoadNetworkEditor onDirtyChange={setDirty} />

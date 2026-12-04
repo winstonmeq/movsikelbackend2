@@ -42,6 +42,7 @@ export interface IRide {
   status: RideStatus;
   rideType: RideType;
   passengerCount?: number;
+  passengerNote?: string;
   fareEstimate: number;
   // How fareEstimate was computed, saved when the ride is requested (lib/fare.ts)
   fareBreakdown?: FareQuote;
@@ -138,6 +139,7 @@ const rideSchema = new mongoose.Schema<IRide>(
       index: true
     },
     passengerCount: { type: Number, min: 1 },
+    passengerNote: { type: String, trim: true, maxlength: 200 },
     fareEstimate: { type: Number, required: true },
     fareBreakdown: { type: fareBreakdownSchema, default: undefined },
     offeredFare: { type: Number },
