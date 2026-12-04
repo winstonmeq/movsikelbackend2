@@ -1,6 +1,6 @@
+import { guardPlacesRequest } from '@/lib/placesGuard';
 import { NextRequest } from 'next/server';
-import { fail, ok, tooManyRequests } from '@/lib/http';
-import { rateLimitByIp } from '@/lib/rateLimit';
+import { fail, ok } from '@/lib/http';
 
 const MIN_QUERY_LENGTH = 3;
 const MAX_RESULTS = 5;
@@ -20,20 +20,15 @@ function cleanSessionToken(value: string | null) {
 }
 
 export async function GET(req: NextRequest) {
+  const denied = await guardPlacesRequest(req);
+  if (denied) return denied;
   try {
-    // Cost guard: cap Google Places calls at 60/min per IP. Autocomplete fires
-    // as the user types, so this is generous for real typing but blocks abuse
-    // that would run up the Google Maps bill.
-    const rl = await rateLimitByIp(req, 'places', 60, 60);
-    if (!rl.allowed) {
-      return tooManyRequests('Too many search requests. Please slow down.', rl.retryAfterSeconds);
-    }
-
     const key = process.env.GOOGLE_MAPS_API_KEY;
     if (!key) return fail('Missing GOOGLE_MAPS_API_KEY', 500);
 
     const { searchParams } = new URL(req.url);
     const input = (searchParams.get('input') || '').trim();
+    if (input.length > 200) return fail('Search text is too long', 400);
     const sessionToken = cleanSessionToken(searchParams.get('sessionToken'));
 
     // Cost guard: do not call Google Places for very short input.
@@ -53,7 +48,7 @@ export async function GET(req: NextRequest) {
     // Session tokens group autocomplete + place details into one search session.
     if (sessionToken) params.set('sessiontoken', sessionToken);
 
-    const response = await fetch(`https://maps.googleapis.com/maps/api/place/autocomplete/json?${params.toString()}`);
+    const response = await fetch(`https://maps.googleapis.com/maps/api/place/autocomplete/json?${params.toString()}`, { signal: AbortSignal.timeout(8000) });
     const json = await response.json();
 
     if (json.status !== 'OK' && json.status !== 'ZERO_RESULTS') {
@@ -71,6 +66,6 @@ export async function GET(req: NextRequest) {
       maxResults: MAX_RESULTS
     });
   } catch (err: unknown) {
-    return fail(err instanceof Error ? err.message : 'Places autocomplete failed');
+    return fail('Place search unavailable', 502);
   }
 }

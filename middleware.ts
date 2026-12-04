@@ -1,24 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': process.env.CORS_ORIGIN || '*',
-  'Access-Control-Allow-Methods': 'GET,POST,PUT,PATCH,DELETE,OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-  'Access-Control-Max-Age': '86400'
-};
-
 export function middleware(request: NextRequest) {
-  if (request.method === 'OPTIONS') {
-    return new NextResponse(null, { status: 204, headers: corsHeaders });
+  const origin = request.headers.get('origin');
+  const allowed = (process.env.CORS_ORIGIN || 'https://movsikel.com').split(',').map(s => s.trim()).filter(s => s && s !== '*');
+  const headers = new Headers({ Vary: 'Origin', 'Cache-Control': 'no-store' });
+  if (origin && allowed.includes(origin)) {
+    headers.set('Access-Control-Allow-Origin', origin);
+    headers.set('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+    headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    headers.set('Access-Control-Max-Age', '86400');
   }
-
+  if (request.method === 'OPTIONS') return new NextResponse(null, { status: origin && !allowed.includes(origin) ? 403 : 204, headers });
   const response = NextResponse.next();
-  for (const [key, value] of Object.entries(corsHeaders)) {
-    response.headers.set(key, value);
-  }
+  headers.forEach((value, key) => response.headers.set(key, value));
   return response;
 }
-
-export const config = {
-  matcher: '/api/:path*'
-};
+export const config = { matcher: '/api/:path*' };

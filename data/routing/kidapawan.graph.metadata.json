@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "source": "philippines-261203.osm.pbf",
+  "sourceSha256": "f9e8876a566f8661b0f7bf563f7eef07e880fca62742ebbd5bc2b19d88d4de65",
+  "builtAt": "2026-12-04T04:32:45.432756+00:00",
+  "bounds": {
+    "minLat": 6.76,
+    "maxLat": 7.26,
+    "minLng": 124.84,
+    "maxLng": 125.34
+  },
+  "attribution": "OpenStreetMap contributors",
+  "license": "ODbL-1.0",
+  "profile": "conservative-motor-vehicle-v1",
+  "roadsByType": {
+    "unclassified": 1817,
+    "service": 1008,
+    "secondary": 205,
+    "residential": 6630,
+    "primary": 64,
+    "tertiary": 951
+  },
+  "skipped": {
+    "restricted_or_conditional": 288,
+    "unknown_oneway": 1
+  },
+  "nodeCount": 158437,
+  "directedEdgeCount": 321312,
+  "restrictionCount": 2
+}

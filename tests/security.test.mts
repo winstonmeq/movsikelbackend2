@@ -1,0 +1,38 @@
+import assert from 'node:assert/strict';
+import { SignJWT } from 'jose';
+import { NextRequest } from 'next/server';
+import redis from '../lib/redis';
+import { verifyToken, signToken } from '../lib/auth';
+import { rateLimit, clientIp } from '../lib/rateLimit';
+import { middleware } from '../middleware';
+import { GET as details } from '../app/api/places/details/route';
+import { GET as reverse } from '../app/api/places/reverse/route';
+import { GET as autocomplete } from '../app/api/places/autocomplete/route';
+process.env.JWT_SECRET = 'isolated-security-test-secret-only';
+redis.disconnect();
+const payload={sub:'test-user',role:'passenger' as const,name:'Test',phone:'test'};
+assert.equal((await verifyToken(await signToken(payload))).sub,payload.sub);
+const key=new TextEncoder().encode(process.env.JWT_SECRET);
+for (const [algorithm, role, expiration] of [['HS384','passenger',true],['HS256','superadmin',true],['HS256','passenger',false]] as const) {
+  let jwt=new SignJWT({...payload,role}).setProtectedHeader({alg:algorithm});
+  if(expiration) jwt=jwt.setExpirationTime('1h');
+  const token=await jwt.sign(key);
+  await assert.rejects(()=>verifyToken(token));
+}
+const req=(headers:Record<string,string>={},method='GET')=>new NextRequest('https://movsikel.com/api/places/details',{headers,method});
+for (const endpoint of [details,reverse,autocomplete]) assert.equal((await endpoint(req())).status,401);
+process.env.CORS_ORIGIN='https://movsikel.com';
+assert.equal(middleware(req({origin:'https://evil.example'},'OPTIONS')).status,403);
+assert.equal(middleware(req({origin:'https://movsikel.com'},'OPTIONS')).headers.get('access-control-allow-origin'),'https://movsikel.com');
+assert.equal(middleware(req()).headers.get('access-control-allow-origin'),null);
+process.env.TRUST_PROXY='true';
+assert.equal(clientIp(req({'x-forwarded-for':'forged','x-real-ip':'192.0.2.1'})),'192.0.2.1');
+process.env.TRUST_PROXY='false';
+assert.equal(clientIp(req({'x-real-ip':'forged'})),'unknown');
+redis.eval=async()=>[3,60];
+assert.equal((await rateLimit('redis-budget',2,60)).allowed,false);
+redis.eval=async()=>{throw new Error('simulated outage');};
+assert.equal((await rateLimit('fallback-budget',2,60)).allowed,true);
+assert.equal((await rateLimit('fallback-budget',2,60)).allowed,true);
+assert.equal((await rateLimit('fallback-budget',2,60)).allowed,false);
+console.log('PASS: JWT algorithm/role/expiry, protected Places, CORS, proxy identity, Redis and outage limits');

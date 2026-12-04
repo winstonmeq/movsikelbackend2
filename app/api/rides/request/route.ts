@@ -12,6 +12,7 @@ import '@/lib/dispatchWorker'; // self-starts the background progression timer (
 import { User } from '@/models/User';
 import { Ride } from '@/models/Ride';
 import { calculateFare, getFareConfig } from '@/lib/fare';
+import { findRoadRoute, RoutingError } from '@/lib/routing';
 
 import { withLogger } from '@/lib/logger';
 
@@ -30,8 +31,8 @@ const schema = z.object({
   rideType: z.enum(['shared', 'book']).default('book'),
   offeredFare: z.number().positive().optional(),
   passengerCount: z.number().int().min(1, 'Number of passengers must be at least 1.').optional(),
-  distanceMeters: z.number().optional(),
-  durationSeconds: z.number().optional(),
+  distanceMeters: z.number().nonnegative().optional(),
+  durationSeconds: z.number().nonnegative().optional(),
   searchRadiusMeters: z.number().min(100).max(50000).optional()
 });
 
@@ -117,9 +118,16 @@ export const POST = withLogger(async function POST(req: NextRequest) {
     const offeredFare = body.rideType === 'book' && body.offeredFare ? cleanMoney(body.offeredFare) : undefined;
     const passengerCount = body.passengerCount;
 
+    // Booking distances are recomputed from coordinates on the server; never
+    // trust a client-provided distance for the authoritative fare estimate.
+    const roadRoute = body.rideType === 'book'
+      ? await findRoadRoute(body.pickup, body.destination) : null;
+    const distanceMeters = roadRoute?.distanceMeters ?? body.distanceMeters ?? 0;
+    const durationSeconds = roadRoute?.durationSeconds ?? body.durationSeconds;
+
     // Suggested fare from the admin-set fare rules (see lib/fare.ts).
     const fareBreakdown = calculateFare(
-      { distanceMeters: body.distanceMeters || 0, passengerCount },
+      { distanceMeters, passengerCount },
       await getFareConfig()
     );
     const fareEstimate = fareBreakdown.totalFare;
@@ -136,8 +144,10 @@ export const POST = withLogger(async function POST(req: NextRequest) {
       fareEstimate,
       fareBreakdown,
       offeredFare,
-      distanceMeters: body.distanceMeters,
-      durationSeconds: body.durationSeconds,
+      distanceMeters,
+      durationSeconds,
+      routeSource: roadRoute?.source,
+      graphVersion: roadRoute?.graphVersion,
       candidateDriverIds: [],
       dispatchQueue,
       dispatchIndex: 0,
@@ -176,6 +186,6 @@ export const POST = withLogger(async function POST(req: NextRequest) {
       201
     );
   } catch (err: unknown) {
-    return fail(err instanceof Error ? err.message : 'Ride request failed');
+    return fail(err instanceof Error ? err.message : 'Ride request failed', err instanceof RoutingError ? err.status : 400);
   }
 });

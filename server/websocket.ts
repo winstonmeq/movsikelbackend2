@@ -32,6 +32,7 @@ redisSub.on('message', (channel: string, message: string) => {
 
   for (const client of clients) {
     if (client.readyState === WebSocket.OPEN) {
+      if (client.bufferedAmount > 65536) { client.terminate(); continue; }
       client.send(message);
     }
   }
@@ -79,7 +80,7 @@ async function startServer() {
     console.warn('[WS] Redis subscriber initial connect warning:', err.message);
   });
 
-  const wss = new WebSocketServer({ port: WS_PORT }, () => {
+  const wss = new WebSocketServer({ port: WS_PORT, host: process.env.WS_HOST || '127.0.0.1', maxPayload: 4096, perMessageDeflate: false }, () => {
     console.log(`[WebSocket Server] Running on port ${WS_PORT} (Redis Pub/Sub active)`);
   });
 
@@ -88,6 +89,9 @@ async function startServer() {
     const token = url.searchParams.get('token') || '';
     const initialRideId = url.searchParams.get('rideId');
     let closed = false;
+    let messageCount = 0;
+    let messageWindow = Date.now();
+    let queuedMessages = 0;
 
     function reject() {
       if (ws.readyState === WebSocket.OPEN) {
@@ -113,6 +117,9 @@ async function startServer() {
     })().catch(reject);
 
     ws.on('message', (raw) => {
+      if (Date.now() - messageWindow >= 60000) { messageWindow = Date.now(); messageCount = 0; }
+      if (++messageCount > 60 || queuedMessages >= 4) { reject(); ws.terminate(); return; }
+      queuedMessages++;
       pending = pending.then(async () => {
         if (closed) return;
         let payload;
@@ -122,7 +129,7 @@ async function startServer() {
         } else if (payload?.action === 'ping' && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ event: 'pong', timestamp: Date.now() }));
         }
-      }).catch(reject);
+      }).catch(reject).finally(() => { queuedMessages--; });
     });
 
     // Recheck account status and token expiration on long-lived connections.

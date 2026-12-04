@@ -27,9 +27,9 @@ export async function signToken(payload: JwtPayload) {
 }
 
 export async function verifyToken(token: string): Promise<JwtPayload> {
-  const result = await jwtVerify(token, getSecret());
+  const result = await jwtVerify(token, getSecret(), { algorithms: ['HS256'] });
   const p = result.payload;
-  if (!p.sub || !p.role || !p.name || !p.phone) throw new Error('Invalid token');
+  if (typeof p.sub !== 'string' || !p.sub || !['passenger', 'driver', 'admin'].includes(String(p.role)) || typeof p.name !== 'string' || typeof p.phone !== 'string' || typeof p.exp !== 'number') throw new Error('Invalid token');
   return {
     sub: String(p.sub),
     role: p.role as AuthRole,

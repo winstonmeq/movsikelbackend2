@@ -1,3 +1,4 @@
+import { guardPlacesRequest } from '@/lib/placesGuard';
 import { NextRequest } from 'next/server';
 import { fail, ok } from '@/lib/http';
 import { isInsideKidapawan } from '@/lib/kidapawan';
@@ -8,6 +9,8 @@ function cleanSessionToken(value: string | null) {
 }
 
 export async function GET(req: NextRequest) {
+  const denied = await guardPlacesRequest(req);
+  if (denied) return denied;
   try {
     const key = process.env.GOOGLE_MAPS_API_KEY;
     if (!key) return fail('Missing GOOGLE_MAPS_API_KEY', 500);
@@ -15,7 +18,7 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const placeId = searchParams.get('placeId');
     const sessionToken = cleanSessionToken(searchParams.get('sessionToken'));
-    if (!placeId) return fail('placeId is required');
+    if (!placeId || placeId.length > 512) return fail('Valid placeId is required');
 
     const params = new URLSearchParams({
       place_id: placeId,
@@ -26,7 +29,7 @@ export async function GET(req: NextRequest) {
 
     if (sessionToken) params.set('sessiontoken', sessionToken);
 
-    const response = await fetch(`https://maps.googleapis.com/maps/api/place/details/json?${params.toString()}`);
+    const response = await fetch(`https://maps.googleapis.com/maps/api/place/details/json?${params.toString()}`, { signal: AbortSignal.timeout(8000) });
     const json = await response.json();
 
     if (json.status !== 'OK') {
@@ -52,6 +55,6 @@ export async function GET(req: NextRequest) {
       }
     });
   } catch (err: unknown) {
-    return fail(err instanceof Error ? err.message : 'Place details failed');
+    return fail('Place details unavailable', 502);
   }
 }

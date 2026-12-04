@@ -12,9 +12,9 @@ import { WALLET_WELCOME_BONUS } from '@/lib/fareScheme';
 import { withLogger } from '@/lib/logger';
 
 const schema = z.object({
-  name: z.string().trim().min(2, 'Full name must be at least 2 characters.'),
-  phone: z.string().trim().min(6, 'Phone number must be at least 6 digits.'),
-  password: z.string().min(6, 'Password must be at least 6 characters.'),
+  name: z.string().trim().min(2, 'Full name must be at least 2 characters.').max(120),
+  phone: z.string().trim().min(6, 'Phone number must be at least 6 digits.').max(32),
+  password: z.string().min(6, 'Password must be at least 6 characters.').max(256),
   role: z.enum(['passenger', 'driver'], { error: 'Role must be passenger or driver.' }),
   vehicleType: z.string().trim().optional(),
   plateNumber: z.string().trim().optional(),

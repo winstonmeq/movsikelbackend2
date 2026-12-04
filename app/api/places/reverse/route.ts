@@ -1,8 +1,11 @@
+import { guardPlacesRequest } from '@/lib/placesGuard';
 import { NextRequest } from 'next/server';
 import { fail, ok } from '@/lib/http';
 import { isInsideKidapawan } from '@/lib/kidapawan';
 
 export async function GET(req: NextRequest) {
+  const denied = await guardPlacesRequest(req);
+  if (denied) return denied;
   try {
     const key = process.env.GOOGLE_MAPS_API_KEY;
     if (!key) return fail('Missing GOOGLE_MAPS_API_KEY', 500);
@@ -20,7 +23,7 @@ export async function GET(req: NextRequest) {
     }
 
     const params = new URLSearchParams({ latlng: `${lat},${lng}`, key });
-    const response = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?${params.toString()}`);
+    const response = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?${params.toString()}`, { signal: AbortSignal.timeout(8000) });
     const json = await response.json();
 
     if (json.status !== 'OK' && json.status !== 'ZERO_RESULTS') {
@@ -42,6 +45,6 @@ export async function GET(req: NextRequest) {
       }
     });
   } catch (err: unknown) {
-    return fail(err instanceof Error ? err.message : 'Reverse geocode failed');
+    return fail('Reverse geocode unavailable', 502);
   }
 }

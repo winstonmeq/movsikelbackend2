@@ -1,0 +1,200 @@
+﻿import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+
+export type Point = { lat: number; lng: number };
+type Edge = [number, number, number, number]; // from, to, meters, OSM way ID
+export type GraphData = {
+  metadata: { version: number; source: string; bounds: { minLat: number; maxLat: number; minLng: number; maxLng: number }; [key: string]: unknown };
+  nodes: [number, number][];
+  edges: Edge[];
+  restrictions: [number, number, number[], string][];
+};
+export class RoutingError extends Error {
+  constructor(message: string, public status = 422) { super(message); }
+}
+export function meters(a: Point, b: Point) {
+  const rad = Math.PI / 180;
+  const h = Math.sin((b.lat-a.lat)*rad/2)**2 + Math.cos(a.lat*rad)*Math.cos(b.lat*rad)*Math.sin((b.lng-a.lng)*rad/2)**2;
+  return 12742000 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+class Heap {
+  private values: [number,number][] = [];
+  push(item: [number,number]) {
+    let i = this.values.length; this.values.push(item);
+    while (i > 0) {
+      const p = (i-1)>>1;
+      if (this.values[p][0] <= item[0]) break;
+      this.values[i] = this.values[p]; i = p;
+    }
+    this.values[i] = item;
+  }
+  pop() {
+    const first = this.values[0]; const last = this.values.pop();
+    if (this.values.length && last) {
+      let i = 0;
+      while (i*2+1 < this.values.length) {
+        let child = i*2+1;
+        if (child+1 < this.values.length && this.values[child+1][0] < this.values[child][0]) child++;
+        if (last[0] <= this.values[child][0]) break;
+        this.values[i] = this.values[child]; i = child;
+      }
+      this.values[i] = last;
+    }
+    return first;
+  }
+  get size() { return this.values.length; }
+}
+type Snap = { edge: number; fraction: number; point: Point; distance: number };
+export type RoadRoute = {
+  distanceMeters: number; durationSeconds: number; coordinates: [number,number][];
+  snappedOrigin: Point; snappedDestination: Point; originSnapMeters: number; destinationSnapMeters: number;
+  source: 'local-osm'; graphVersion: string; attribution: string;
+};
+
+export class RoadGraph {
+  private outgoing: number[][];
+  private grid = new Map<string,number[]>();
+  private turns = new Map<number, GraphData['restrictions']>();
+  private readonly cell = .002;
+  constructor(public readonly data: GraphData) {
+    if (data.metadata.version !== 1 || !data.nodes.length || !data.edges.length) throw new Error('Invalid road graph');
+    this.outgoing = data.nodes.map(() => []);
+    data.edges.forEach((e,i) => {
+      if (!data.nodes[e[0]] || !data.nodes[e[1]] || !Number.isFinite(e[2]) || e[2] <= 0) throw new Error('Invalid road edge');
+      this.outgoing[e[0]].push(i);
+      const a = this.point(e[0]), b = this.point(e[1]);
+      for (let x = Math.floor(Math.min(a.lng,b.lng)/this.cell); x <= Math.floor(Math.max(a.lng,b.lng)/this.cell); x++) {
+        for (let y = Math.floor(Math.min(a.lat,b.lat)/this.cell); y <= Math.floor(Math.max(a.lat,b.lat)/this.cell); y++) {
+          const key = `${x},${y}`;
+          const bucket = this.grid.get(key) || []; bucket.push(i); this.grid.set(key,bucket);
+        }
+      }
+    });
+    for (const rule of data.restrictions) {
+      const rules = this.turns.get(rule[0]) || []; rules.push(rule); this.turns.set(rule[0], rules);
+    }
+  }
+  private point(node: number): Point { const [lat,lng] = this.data.nodes[node]; return {lat,lng}; }
+  private snaps(p: Point): Snap[] {
+    const b = this.data.metadata.bounds;
+    if (!Number.isFinite(p.lat) || !Number.isFinite(p.lng) || p.lat < b.minLat || p.lat > b.maxLat || p.lng < b.minLng || p.lng > b.maxLng) {
+      throw new RoutingError('Location is outside the road network coverage.');
+    }
+    const ids = new Set<number>();
+    const x = Math.floor(p.lng/this.cell), y = Math.floor(p.lat/this.cell);
+    for (let dx=-1;dx<=1;dx++) for (let dy=-1;dy<=1;dy++) for (const id of this.grid.get(`${x+dx},${y+dy}`) || []) ids.add(id);
+    const scale = Math.cos(p.lat*Math.PI/180);
+    const candidates: Snap[] = [];
+    for (const edge of ids) {
+      const e = this.data.edges[edge], a = this.point(e[0]), b = this.point(e[1]);
+      const vx=(b.lng-a.lng)*scale, vy=b.lat-a.lat;
+      const fraction = Math.max(0,Math.min(1,(((p.lng-a.lng)*scale)*vx+(p.lat-a.lat)*vy)/(vx*vx+vy*vy)));
+      const point = {lat:a.lat+(b.lat-a.lat)*fraction,lng:a.lng+(b.lng-a.lng)*fraction};
+      candidates.push({edge,fraction,point,distance:meters(p,point)});
+    }
+    candidates.sort((a,b)=>a.distance-b.distance);
+    if (!candidates.length || candidates[0].distance > 150) throw new RoutingError('No accessible road nearby. Please move the pin closer to a road.');
+    // Both directions of the nearest physical segment, or touching segments at
+    // an actual intersection. Never jump to a farther road to invent a route.
+    return candidates.filter(s=>s.distance <= candidates[0].distance + .05);
+  }
+  private allowed(incoming: number, next: number) {
+    if (incoming >= this.data.edges.length) return true; // starting at a node
+    const a = this.data.edges[incoming], b = this.data.edges[next];
+    const rules = (this.turns.get(a[1]) || []).filter(r=>r[1] === a[3]);
+    const only = rules.filter(r=>r[3].startsWith('only_'));
+    const matches = (r: GraphData['restrictions'][number]) => r[2].includes(b[3]) && (!r[3].endsWith('u_turn') || b[1] === a[0]);
+    return (!only.length || only.some(matches)) && !rules.some(r=>r[3].startsWith('no_') && matches(r));
+  }
+  route(origin: Point, destination: Point): RoadRoute {
+    const starts=this.snaps(origin), ends=this.snaps(destination);
+    const heap=new Heap(), costs=new Map<number,number>();
+    const parents=new Map<number,{previous?:number; start?:Snap}>();
+    let best=Infinity, finalState: number|undefined, finalStart: Snap|undefined, finalEnd: Snap|undefined;
+    const terminals=new Map<number,Snap[]>();
+    for (const end of ends) {
+      const node=this.data.edges[end.edge][0];
+      const list=terminals.get(node)||[];list.push(end);terminals.set(node,list);
+      if (end.fraction === 1) {
+        const to=this.data.edges[end.edge][1];
+        const atNode={...end,fraction:0}; // special terminal at the exact end node
+        const list=terminals.get(to)||[]; list.push(atNode); terminals.set(to,list);
+      }
+    }
+    for (const start of starts) {
+      const edge=this.data.edges[start.edge];
+      for (const end of ends) if (start.edge === end.edge && end.fraction >= start.fraction) {
+        const cost=(end.fraction-start.fraction)*edge[2];
+        if (cost < best) {best=cost;finalStart=start;finalEnd=end;}
+      }
+      const remaining=(1-start.fraction)*edge[2];
+      const state=remaining < 1e-6 ? this.data.edges.length+edge[1] : start.edge;
+      if (remaining < (costs.get(state) ?? Infinity)) {
+        costs.set(state,remaining); parents.set(state,{start}); heap.push([remaining,state]);
+      }
+      if (start.fraction < 1e-9) {
+        const state=this.data.edges.length+edge[0];
+        costs.set(state,0); parents.set(state,{start}); heap.push([0,state]);
+      }
+    }
+    let visited=0;
+    const deadline=performance.now()+250;
+    while(heap.size) {
+      const [cost,state]=heap.pop()!;
+      if(cost !== costs.get(state)) continue;
+      if(cost >= best) break;
+      if(++visited > 250000 || (visited%512 === 0 && performance.now() > deadline)) throw new RoutingError('Route search is busy. Please try again.',503);
+      const node=state >= this.data.edges.length ? state-this.data.edges.length : this.data.edges[state][1];
+      for(const end of terminals.get(node)||[]) {
+        if(end.fraction > 1e-9 && !this.allowed(state,end.edge)) continue;
+        const total=cost+end.fraction*this.data.edges[end.edge][2];
+        if(total < best) {best=total;finalState=state;finalEnd=end;finalStart=undefined;}
+      }
+      for(const next of this.outgoing[node]) {
+        if(!this.allowed(state,next)) continue;
+        const total=cost+this.data.edges[next][2];
+        if(total >= best || total >= (costs.get(next) ?? Infinity)) continue;
+        costs.set(next,total);parents.set(next,{previous:state});heap.push([total,next]);
+      }
+    }
+    if(!Number.isFinite(best) || !finalEnd) throw new RoutingError('No connected road route found between these locations.');
+    const points: Point[]=[];
+    if(finalState !== undefined) {
+      let state=finalState;
+      while(true) {
+        points.push(this.point(state >= this.data.edges.length ? state-this.data.edges.length : this.data.edges[state][1]));
+        const parent=parents.get(state)!;
+        if(parent.previous === undefined) {finalStart=parent.start!;break;}
+        state=parent.previous;
+      }
+      points.push(finalStart!.point); points.reverse(); points.push(finalEnd.point);
+    } else points.push(finalStart!.point,finalEnd.point);
+    const coordinates = points.filter((p,i)=>i===0 || meters(points[i-1],p) > .001).map(p=>[p.lat,p.lng] as [number,number]);
+    if(coordinates.length === 1) coordinates.push(coordinates[0]);
+    return {distanceMeters:Math.round(best),durationSeconds:Math.max(1,Math.round(best/(20000/3600))),coordinates,
+      snappedOrigin:finalStart!.point,snappedDestination:finalEnd.point,
+      originSnapMeters:Math.round(finalStart!.distance),destinationSnapMeters:Math.round(finalEnd.distance),
+      source:'local-osm',graphVersion:this.data.metadata.source,attribution:'OpenStreetMap contributors (ODbL)'};
+  }
+}
+let graphPromise: Promise<RoadGraph>|undefined;
+export function getRoadGraph() {
+  if(!graphPromise) {
+    const filename=process.env.ROAD_GRAPH_PATH || path.join(process.cwd(),'data','routing','kidapawan.graph.json');
+    graphPromise=readFile(/* turbopackIgnore: true */ filename,'utf8').then(raw=>new RoadGraph(JSON.parse(raw))).catch(error=>{
+      graphPromise=undefined; console.error('[routing] Failed to load road graph:',error.code || error.message);
+      throw new RoutingError('Road routing is temporarily unavailable.',503);
+    });
+  }
+  return graphPromise;
+}
+const cache=new Map<string,{time:number;route:RoadRoute}>();
+export async function findRoadRoute(origin:Point,destination:Point) {
+  const key=[origin.lat,origin.lng,destination.lat,destination.lng].map(n=>n.toFixed(6)).join(',');
+  const hit=cache.get(key);
+  if(hit && Date.now()-hit.time < 300000) return hit.route;
+  const route=(await getRoadGraph()).route(origin,destination);
+  if(cache.size >= 256) cache.delete(cache.keys().next().value!);
+  cache.set(key,{time:Date.now(),route});
+  return route;
+}

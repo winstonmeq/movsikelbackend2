@@ -48,6 +48,8 @@ export interface IRide {
   offeredFare?: number;
   distanceMeters?: number;
   durationSeconds?: number;
+  routeSource?: string;
+  graphVersion?: string;
   candidateDriverIds: mongoose.Types.ObjectId[];
   declinedDriverIds: mongoose.Types.ObjectId[];
   // Staged sequential dispatch: an ordered queue of drivers (nearest first),
@@ -141,6 +143,8 @@ const rideSchema = new mongoose.Schema<IRide>(
     offeredFare: { type: Number },
     distanceMeters: { type: Number },
     durationSeconds: { type: Number },
+    routeSource: { type: String },
+    graphVersion: { type: String },
     candidateDriverIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
     declinedDriverIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User', index: true }],
     dispatchQueue: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],

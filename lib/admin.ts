@@ -68,6 +68,7 @@ export async function withAdmin(
   try {
     return await handler(admin);
   } catch (err: unknown) {
-    return fail(err instanceof Error ? err.message : 'Request failed', 500);
+    console.error('[admin] Request failed', err);
+    return fail('Request failed', 500);
   }
 }

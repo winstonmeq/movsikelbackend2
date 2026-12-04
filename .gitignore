@@ -37,3 +37,13 @@ npm-debug.log*
 yarn-debug.log*
 pnpm-debug.log*
 .DS_Store
+
+# Original map extracts stay outside Git; commit only the processed local graph.
+*.osm.pbf
+
+# Ignore all environment variants and private keys.
+.env.*
+!.env.example
+*.pem
+*.ppk
+*.key

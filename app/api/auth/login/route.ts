@@ -4,15 +4,15 @@ import { z } from 'zod';
 import { connectDb } from '@/lib/db';
 import { signToken } from '@/lib/auth';
 import { fail, ok, tooManyRequests } from '@/lib/http';
-import { rateLimitByIp } from '@/lib/rateLimit';
+import { rateLimitByIp, rateLimit } from '@/lib/rateLimit';
 import { normalizePhone } from '@/lib/phone';
 import { User } from '@/models/User';
 
 import { withLogger } from '@/lib/logger';
 
 const schema = z.object({
-  phone: z.string().trim().min(6, 'Phone number must be at least 6 digits.'),
-  password: z.string().min(6, 'Password must be at least 6 characters.'),
+  phone: z.string().trim().min(6, 'Phone number must be at least 6 digits.').max(32),
+  password: z.string().min(6, 'Password must be at least 6 characters.').max(256),
   role: z.enum(['passenger', 'driver', 'admin']).optional()
 });
 
@@ -48,12 +48,15 @@ export const POST = withLogger(async function POST(req: NextRequest) {
     }
 
     const body = parsed.data;
+    const accountLimit = await rateLimit(`login-account:${body.phone}`, 20, 900);
+    if (!accountLimit.allowed) return tooManyRequests('Too many login attempts. Please try again later.', accountLimit.retryAfterSeconds);
     const user = await User.findOne({ phone: body.phone });
     if (!user) return fail('Invalid phone or password', 401);
-    if (body.role && user.role !== body.role) return fail('Account role does not match this app', 403);
+
 
     const matches = await bcrypt.compare(body.password, user.passwordHash);
     if (!matches) return fail('Invalid phone or password', 401);
+    if (body.role && user.role !== body.role) return fail('Account role does not match this app', 403);
 
     if (user.status === 'banned') return fail('This account has been banned. Contact support.', 403);
     if (user.status === 'suspended') return fail('This account is suspended. Contact support.', 403);
