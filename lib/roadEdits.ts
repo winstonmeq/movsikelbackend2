@@ -51,8 +51,8 @@ export function applyRoadEdits(base: GraphData, edits: EditSet): GraphData {
   for (const [i, road] of edits.roads.entries()) {
     if (used.has(road.id)) throw new RoutingError('Duplicate road ID.', 400);
     used.add(road.id);
-    if (!base.nodes[road.from] || !base.nodes[road.to] || road.from === road.to) throw new RoutingError('Select two different existing road nodes.', 400);
-    const points = [base.nodes[road.from], ...road.points, base.nodes[road.to]];
+    if (!nodes[road.from] || !nodes[road.to] || road.from === road.to) throw new RoutingError('Select two different existing road nodes.', 400);
+    const points = [nodes[road.from], ...road.points, nodes[road.to]];
     let previous = road.from, total = 0;
     for (let j = 1; j < points.length; j++) {
       const [lat, lng] = points[j];

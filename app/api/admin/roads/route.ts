@@ -34,10 +34,21 @@ export async function GET(req: NextRequest) {
         if (edges.length >= 10000) { truncated = true; break; }
         seen.add(key); nodes[from] = a; nodes[to] = b; edges.push([from,to,way]);
       }
-      // Saved correction and removed-road endpoints remain visible even when outside the viewport.
-      for (const road of edits.roads) { nodes[road.from] = base.data.nodes[road.from]; nodes[road.to] = base.data.nodes[road.to]; }
+      // Saved correction and removed-road endpoints (plus intermediate custom nodes) remain visible even when outside the viewport.
+      const customNodes: Record<number, [number, number]> = {};
+      let nextNodeId = base.data.nodes.length;
+      for (const road of edits.roads) {
+        nodes[road.from] = base.data.nodes[road.from] ?? customNodes[road.from];
+        nodes[road.to] = base.data.nodes[road.to] ?? customNodes[road.to];
+        for (const pt of road.points) {
+          const id = nextNodeId++;
+          const pair: [number, number] = [pt[0], pt[1]];
+          nodes[id] = pair;
+          customNodes[id] = pair;
+        }
+      }
       for (const [a, b] of edits.removedEdges || []) { nodes[a] = base.data.nodes[a]; nodes[b] = base.data.nodes[b]; }
-      return ok({ nodes, edges, truncated, baseHash: base.hash });
+      return ok({ nodes, customNodes, edges, truncated, baseHash: base.hash });
     } catch (error) { return failure(error); }
   });
 }

@@ -48,5 +48,7 @@ pnpm-debug.log*
 *.ppk
 *.key
 
-# Admin road corrections are persistent server data, not deployment assets.
-data/routing/local-edits.json*
+# Ignore lock, temp, and backup files for road edits (keep local-edits.json tracked).
+data/routing/local-edits.json.lock
+data/routing/local-edits.json.*.tmp
+data/routing/local-edits.json.previous.json

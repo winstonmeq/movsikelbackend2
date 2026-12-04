@@ -40,13 +40,16 @@ function loadLeaflet() {
 export default function RoadNetworkEditor({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => void }) {
   const host = useRef<HTMLDivElement>(null), map = useRef<any>(null), L = useRef<any>(null);
   const baseLayer = useRef<any>(null), editLayer = useRef<any>(null), routeLayer = useRef<any>(null);
-  const nodes = useRef<Record<number, Pair>>({}), sequence = useRef(0);
+  const nodes = useRef<Record<number, Pair>>({}), sequence = useRef(0), baseNodeCount = useRef(0);
   const [edits, setEdits] = useState<EditSet | null>(null), [view, setView] = useState<View | null>(null);
   const [draft, setDraft] = useState<Draft>(emptyDraft), [mode, setMode] = useState<'view' | 'draw' | 'remove' | 'test'>('view');
   const [name, setName] = useState(''), [twoWay, setTwoWay] = useState(true);
   const [dirty, setDirty] = useState(false), [busy, setBusy] = useState(false), [message, setMessage] = useState('Loading road network...');
   const [testPoints, setTestPoints] = useState<Pair[]>([]), [route, setRoute] = useState<Pair[]>([]);
   const [coordinates, setCoordinates] = useState(''), [zoom, setZoom] = useState(14);
+  const [editingId, setEditingId] = useState<string | null>(null), [editingName, setEditingName] = useState('');
+  const [selectedRoadIds, setSelectedRoadIds] = useState<string[]>([]);
+  const [selectedEdges, setSelectedEdges] = useState<[number, number][]>([]);
   const state = useRef({ mode, draft, busy }); state.current = { mode, draft, busy };
   const clickNode = useRef<(id: number) => void>(() => {});
   clickNode.current = id => {
@@ -75,9 +78,9 @@ export default function RoadNetworkEditor({ onDirtyChange }: { onDirtyChange: (d
     }
     (async () => {
       try {
-        const [leaflet, data] = await Promise.all([loadLeaflet(), adminFetch<{ edits: EditSet }>('/api/admin/roads')]);
+        const [leaflet, data] = await Promise.all([loadLeaflet(), adminFetch<{ edits: EditSet; nodeCount: number }>('/api/admin/roads')]);
         if (stopped || !host.current) return;
-        L.current = leaflet; setEdits(data.edits);
+        L.current = leaflet; baseNodeCount.current = data.nodeCount; setEdits(data.edits);
         const instance = leaflet.map(host.current, { preferCanvas: true }).setView([7.008, 125.09], 14); map.current = instance;
         leaflet.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 20, attribution: '&copy; OpenStreetMap contributors' }).addTo(instance);
         baseLayer.current = leaflet.layerGroup().addTo(instance); editLayer.current = leaflet.layerGroup().addTo(instance); routeLayer.current = leaflet.layerGroup().addTo(instance);
@@ -98,6 +101,15 @@ export default function RoadNetworkEditor({ onDirtyChange }: { onDirtyChange: (d
     })();
     return () => { stopped = true; sequence.current++; map.current?.remove(); map.current = null; };
   }, []);
+  const toggleSelectEdge = useRef<(a: number, b: number) => void>(() => {});
+  toggleSelectEdge.current = (a, b) => {
+    if (state.current.busy) return;
+    const min = Math.min(a, b), max = Math.max(a, b);
+    setSelectedEdges(prev => {
+      const exists = prev.some(([x, y]) => x === min && y === max);
+      return exists ? prev.filter(([x, y]) => !(x === min && y === max)) : [...prev, [min, max]];
+    });
+  };
   const toggleRemoveEdge = useRef<(a: number, b: number) => void>(() => {});
   toggleRemoveEdge.current = (a, b) => {
     if (state.current.busy || !edits) return;
@@ -114,12 +126,15 @@ export default function RoadNetworkEditor({ onDirtyChange }: { onDirtyChange: (d
     if (!baseLayer.current || !view) return;
     const leaflet = L.current, layer = baseLayer.current; layer.clearLayers();
     const removedSet = new Set((edits?.removedEdges || []).map(([a, b]) => `${Math.min(a, b)}:${Math.max(a, b)}`));
+    const selectedSet = new Set(selectedEdges.map(([a, b]) => `${a}:${b}`));
     const activeEdges = view.edges.filter(([a, b]) => !removedSet.has(`${Math.min(a, b)}:${Math.max(a, b)}`));
     if (mode === 'remove') {
       for (const [a, b] of activeEdges) {
-        leaflet.polyline([view.nodes[a], view.nodes[b]], { color: '#2563eb', weight: 5, opacity: .8 })
-          .bindTooltip(`Click to remove (${a}–${b})`)
-          .on('click', () => toggleRemoveEdge.current(a, b))
+        const key = `${Math.min(a, b)}:${Math.max(a, b)}`;
+        const isSelected = selectedSet.has(key);
+        leaflet.polyline([view.nodes[a], view.nodes[b]], { color: isSelected ? '#eab308' : '#2563eb', weight: isSelected ? 7 : 5, opacity: isSelected ? 1 : .8 })
+          .bindTooltip(isSelected ? `Selected (${a}–${b}) — click to unselect` : `Click to select (${a}–${b})`)
+          .on('click', () => toggleSelectEdge.current(a, b))
           .addTo(layer);
       }
       for (const [a, b] of edits?.removedEdges || []) {
@@ -143,15 +158,27 @@ export default function RoadNetworkEditor({ onDirtyChange }: { onDirtyChange: (d
           .bindTooltip(`Road node ${id}`).on('click', () => clickNode.current(id)).addTo(layer);
       }
     }
-  }, [view, zoom, mode, edits?.removedEdges]);
+  }, [view, zoom, mode, edits?.removedEdges, selectedEdges]);
   useEffect(() => {
     if (!editLayer.current) return;
     const leaflet = L.current, layer = editLayer.current; layer.clearLayers();
+    let nextNodeId = baseNodeCount.current;
     for (const road of edits?.roads || []) {
       const start = nodes.current[road.from], end = nodes.current[road.to];
       if (start && end) {
         const label = document.createElement('span'); label.textContent = `${road.name} (${road.twoWay ? 'two-way' : 'one-way: start to end'})`;
         leaflet.polyline([start, ...road.points, end], { color: '#ea580c', weight: 5 }).bindTooltip(label).addTo(layer);
+      }
+      for (const pt of road.points) {
+        const id = nextNodeId++;
+        const pair: Pair = [pt[0], pt[1]];
+        nodes.current[id] = pair;
+        if (zoom >= 15 && mode !== 'remove') {
+          leaflet.circleMarker(pair, { radius: 5, color: '#ea580c', fillColor: '#fff', fillOpacity: 1, weight: 2, bubblingMouseEvents: false })
+            .bindTooltip(`${road.name} node ${id}`)
+            .on('click', () => clickNode.current(id))
+            .addTo(layer);
+        }
       }
     }
     const draftPoints: { point: Pair; label: string }[] = [];
@@ -168,7 +195,7 @@ export default function RoadNetworkEditor({ onDirtyChange }: { onDirtyChange: (d
       leaflet.polyline(draftPoints.map(x => x.point), { color: '#b45309', weight: 5, dashArray: '8 6', interactive: false }).addTo(layer);
       draftPoints.forEach(x => leaflet.circleMarker(x.point, { radius: 7, color: '#b45309' }).bindTooltip(x.label).addTo(layer));
     }
-  }, [edits, draft, view]);
+  }, [edits, draft, view, zoom, mode]);
   useEffect(() => {
     if (!routeLayer.current) return;
     routeLayer.current.clearLayers();
@@ -180,6 +207,48 @@ export default function RoadNetworkEditor({ onDirtyChange }: { onDirtyChange: (d
     window.addEventListener('beforeunload', warn); return () => window.removeEventListener('beforeunload', warn);
   }, [dirty, draft]);
   function changeRoads(roads: RoadEdit[]) { if (edits) setEdits({ ...edits, roads }); setDirty(true); setRoute([]); }
+  function removeLocalRoads(targetIds: string[]) {
+    if (!edits || targetIds.length === 0) return;
+    const toRemove = new Set(targetIds);
+    const remaining: RoadEdit[] = [];
+    const removedRanges: [number, number][] = [];
+    let cursor = baseNodeCount.current;
+    for (const r of edits.roads) {
+      const start = cursor, end = cursor + r.points.length;
+      cursor = end;
+      if (toRemove.has(r.id)) {
+        if (end > start) removedRanges.push([start, end]);
+      } else {
+        remaining.push(r);
+      }
+    }
+    for (const r of remaining) {
+      const blocked = removedRanges.some(([s, e]) => (r.from >= s && r.from < e) || (r.to >= s && r.to < e));
+      if (blocked) {
+        setMessage(`Cannot remove selected road(s) because "${r.name}" connects to them. Select "${r.name}" too or remove it first.`);
+        return;
+      }
+    }
+    const shift = (id: number) => id - removedRanges.reduce((acc, [s, e]) => (id >= e ? acc + (e - s) : acc), 0);
+    const remapped = remaining.map(r => ({ ...r, from: shift(r.from), to: shift(r.to) }));
+    setSelectedRoadIds(prev => prev.filter(id => !toRemove.has(id)));
+    changeRoads(remapped);
+  }
+  function removeSelectedBaseEdges() {
+    if (!edits || selectedEdges.length === 0) return;
+    const existing = edits.removedEdges || [];
+    const seen = new Set(existing.map(([a, b]) => `${Math.min(a, b)}:${Math.max(a, b)}`));
+    const merged: [number, number][] = existing.map(([a, b]) => [a, b]);
+    for (const [a, b] of selectedEdges) {
+      const key = `${a}:${b}`;
+      if (!seen.has(key)) { seen.add(key); merged.push([a, b]); }
+    }
+    setEdits({ ...edits, removedEdges: merged });
+    setSelectedEdges([]);
+    setDirty(true);
+    setRoute([]);
+    setMessage(`Marked ${selectedEdges.length} base road(s) for removal. Click Save & apply to confirm.`);
+  }
   async function save(nextEdits?: EditSet) {
     const target = nextEdits ?? edits;
     if (!target) return false;
@@ -212,8 +281,8 @@ export default function RoadNetworkEditor({ onDirtyChange }: { onDirtyChange: (d
     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
       <Button disabled={busy || !edits} onClick={() => { setMode('draw'); setMessage('Zoom to level 15+. Click a blue node to start, click along the road, then click another blue node to end.'); }}>Draw road</Button>
       <Button variant={mode === 'remove' ? 'danger' : 'ghost'} disabled={busy || !edits || draft.from !== null} onClick={() => {
-        if (mode === 'remove') { setMode('view'); setMessage('Exited remove mode.'); }
-        else { setMode('remove'); setMessage('Click any blue road on the map to remove it (turns red dashed). Click a red road to restore it, then Save & apply.'); }
+        if (mode === 'remove') { setMode('view'); setSelectedEdges([]); setMessage('Exited remove mode.'); }
+        else { setMode('remove'); setSelectedEdges([]); setMessage('Click multiple blue roads on the map to select them (yellow), then click Remove selected.'); }
       }}>{mode === 'remove' ? 'Done removing' : 'Remove road'}</Button>
       <Button variant="ghost" disabled={busy || draft.from !== null} onClick={() => { setMode('test'); setTestPoints([]); setRoute([]); setMessage('Click pickup and destination on the map, then Test route.'); }}>Select test points</Button>
       <Button variant="ghost" disabled={busy || testPoints.length !== 2} onClick={test}>Test route</Button>
@@ -227,6 +296,11 @@ export default function RoadNetworkEditor({ onDirtyChange }: { onDirtyChange: (d
     {view?.truncated && <p>Some roads are hidden at this zoom. Zoom in to load all roads in this area.</p>}
     <div ref={host} aria-label="Road network map" style={{ height: '60vh', minHeight: 400, borderRadius: 10, zIndex: 0 }} />
     <p style={{ fontSize: 13 }}>Zoom {zoom} · {zoom < 15 ? 'Zoom in to 15 to select road nodes.' : 'Blue circles are connection nodes.'} · {dirty ? 'Unapplied changes' : `Applied revision ${edits?.revision ?? '—'}`}</p>
+    {mode === 'remove' && <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', padding: 12, background: '#fef2f2', borderRadius: 10, marginBottom: 10 }}>
+      <strong style={{ flex: 1 }}>{selectedEdges.length} base road{selectedEdges.length === 1 ? '' : 's'} selected</strong>
+      <Button variant="danger" disabled={busy || selectedEdges.length === 0} onClick={removeSelectedBaseEdges}>Remove selected ({selectedEdges.length})</Button>
+      <Button variant="ghost" disabled={busy || selectedEdges.length === 0} onClick={() => setSelectedEdges([])}>Clear selection</Button>
+    </div>}
     {mode === 'draw' && <div style={{ display: 'grid', gap: 10, padding: 12, background: '#fff7ed', borderRadius: 10 }}>
       <strong>{draft.from === null ? '1. Select start node' : draft.segments.length === 0 ? '2. Trace the road; click next blue node' : `${draft.segments.length} connection${draft.segments.length > 1 ? 's' : ''} ready — click more blue nodes or save`}</strong>
       <Input aria-label="Road name" placeholder="Road name / correction description" value={name} onChange={e => setName(e.target.value)} maxLength={100} />
@@ -250,14 +324,35 @@ export default function RoadNetworkEditor({ onDirtyChange }: { onDirtyChange: (d
       </div>
       <small>Only connect real, accessible roads. Crossings do not connect automatically. For a junction, draw separate connections ending at its blue node.</small>
     </div>}
-    <h3>Local corrections ({edits?.roads.length || 0})</h3>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+      <h3 style={{ flex: 1 }}>Local corrections ({edits?.roads.length || 0})</h3>
+      {selectedRoadIds.length > 0 && <>
+        <Button variant="danger" disabled={busy} onClick={() => removeLocalRoads(selectedRoadIds)}>Remove selected ({selectedRoadIds.length})</Button>
+        <Button variant="ghost" disabled={busy} onClick={() => setSelectedRoadIds([])}>Clear</Button>
+      </>}
+    </div>
     {!edits?.roads.length && <p>No local corrections yet.</p>}
     {edits?.roads.map(road => <div key={road.id} style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', borderTop: '1px solid #e5e7eb', padding: '10px 0' }}>
-      <strong style={{ flex: 1 }}>{road.name}</strong><span>{road.twoWay ? 'Two-way' : 'One-way'}</span>
-      <Button variant="ghost" onClick={() => { const a = nodes.current[road.from], b = nodes.current[road.to]; if (a && b) map.current?.fitBounds([a, ...road.points, b], { padding: [40,40], maxZoom: 18 }); }}>Locate</Button>
-      <Button variant="ghost" disabled={busy} onClick={() => changeRoads(edits.roads.map(r => r.id === road.id ? { ...r, twoWay: !r.twoWay } : r))}>Change direction</Button>
-      {!road.twoWay && <Button variant="ghost" disabled={busy} onClick={() => changeRoads(edits.roads.map(r => r.id === road.id ? { ...r, from: r.to, to: r.from, points: [...r.points].reverse() } : r))}>Reverse</Button>}
-      <Button variant="danger" disabled={busy} onClick={() => changeRoads(edits.roads.filter(r => r.id !== road.id))}>Remove</Button>
+      <input type="checkbox" aria-label={`Select ${road.name}`} checked={selectedRoadIds.includes(road.id)} onChange={e => setSelectedRoadIds(prev => e.target.checked ? [...prev, road.id] : prev.filter(id => id !== road.id))} />
+      {editingId === road.id ? (
+        <>
+          <Input aria-label="Edit road name" value={editingName} onChange={e => setEditingName(e.target.value)} maxLength={100} style={{ flex: 1, minWidth: 160 }} />
+          <Button disabled={busy || !editingName.trim()} onClick={() => {
+            changeRoads(edits.roads.map(r => r.id === road.id ? { ...r, name: editingName.trim() } : r));
+            setEditingId(null); setEditingName('');
+          }}>Save name</Button>
+          <Button variant="ghost" onClick={() => { setEditingId(null); setEditingName(''); }}>Cancel</Button>
+        </>
+      ) : (
+        <>
+          <strong style={{ flex: 1 }}>{road.name}</strong><span>{road.twoWay ? 'Two-way' : 'One-way'}</span>
+          <Button variant="ghost" onClick={() => { const a = nodes.current[road.from], b = nodes.current[road.to]; if (a && b) map.current?.fitBounds([a, ...road.points, b], { padding: [40,40], maxZoom: 18 }); }}>Locate</Button>
+          <Button variant="ghost" disabled={busy} onClick={() => { setEditingId(road.id); setEditingName(road.name); }}>Rename</Button>
+          <Button variant="ghost" disabled={busy} onClick={() => changeRoads(edits.roads.map(r => r.id === road.id ? { ...r, twoWay: !r.twoWay } : r))}>Change direction</Button>
+          {!road.twoWay && <Button variant="ghost" disabled={busy} onClick={() => changeRoads(edits.roads.map(r => r.id === road.id ? { ...r, from: r.to, to: r.from, points: [...r.points].reverse() } : r))}>Reverse</Button>}
+          <Button variant="danger" disabled={busy} onClick={() => removeLocalRoads([road.id])}>Remove</Button>
+        </>
+      )}
     </div>)}
     {(edits?.removedEdges?.length || 0) > 0 && <>
       <h3>Removed base roads ({edits?.removedEdges?.length})</h3>
