@@ -2,6 +2,7 @@ import { guardPlacesRequest } from '@/lib/placesGuard';
 import { NextRequest } from 'next/server';
 import { fail, ok } from '@/lib/http';
 import { isInsideKidapawan } from '@/lib/kidapawan';
+import { findNearestLandmark, formatLandmarkLabel } from '@/lib/landmarks';
 
 export async function GET(req: NextRequest) {
   const denied = await guardPlacesRequest(req);
@@ -20,6 +21,20 @@ export async function GET(req: NextRequest) {
 
     if (!isInsideKidapawan(lat, lng)) {
       return fail('That location is outside the Kidapawan City service area.', 422);
+    }
+
+    // Prefer admin-managed Kidapawan landmarks within radius (default 30m) — instant & free.
+    const nearest = await findNearestLandmark({ lat, lng }).catch(() => null);
+    if (nearest) {
+      return ok({
+        place: {
+          placeId: `landmark_${nearest.landmark.id}`,
+          name: nearest.landmark.name,
+          address: formatLandmarkLabel(nearest.landmark),
+          lat,
+          lng
+        }
+      });
     }
 
     const params = new URLSearchParams({ latlng: `${lat},${lng}`, key });
