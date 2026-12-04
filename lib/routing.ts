@@ -1,5 +1,4 @@
-﻿import { readFile } from 'node:fs/promises';
-import path from 'node:path';
+﻿import { getBaseGraph, readEdits, applyRoadEdits } from './roadEdits';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
 export type Point = { lat: number; lng: number };
@@ -242,27 +241,37 @@ export class RoadGraph {
   }
 }
 let graphPromise: Promise<RoadGraph>|undefined;
-export function getRoadGraph() {
-  if(!graphPromise) {
-    const filename=process.env.ROAD_GRAPH_PATH || path.join(process.cwd(),'data','routing','kidapawan.graph.json');
-    graphPromise=readFile(/* turbopackIgnore: true */ filename,'utf8').then(raw=>new RoadGraph(JSON.parse(raw))).catch(error=>{
-      graphPromise=undefined; console.error('[routing] Failed to load road graph:',error.code || error.message);
-      throw new RoutingError('Road routing is temporarily unavailable.',503);
-    });
-  }
+let checkedAt=0, loadedRevision=-1, loadedGraph: RoadGraph|undefined;
+export function getRoadGraph(): Promise<RoadGraph> {
+  if (graphPromise && Date.now()-checkedAt < 1000) return graphPromise;
+  checkedAt=Date.now();
+  graphPromise=(async()=>{
+    const base=await getBaseGraph();
+    const edits=await readEdits(base.hash);
+    if (!loadedGraph || edits.revision !== loadedRevision) {
+      loadedGraph=new RoadGraph(applyRoadEdits(base.data,edits));
+      loadedRevision=edits.revision;
+    }
+    return loadedGraph;
+  })().catch(error=>{
+    graphPromise=undefined;
+    console.error('[routing] Failed to load road graph:',error.code || error.message);
+    throw new RoutingError('Road routing is temporarily unavailable.',503);
+  });
   return graphPromise;
 }
 const cache=new Map<string,{time:number;route:RoadRoute}>();
 const inFlight=new Map<string,Promise<RoadRoute>>();
 export async function findRoadRoute(origin:Point,destination:Point) {
-  const key=[origin.lat,origin.lng,destination.lat,destination.lng].map(n=>n.toFixed(6)).join(',');
+  const graph=await getRoadGraph();
+  const key=graph.data.metadata.source+':'+[origin.lat,origin.lng,destination.lat,destination.lng].map(n=>n.toFixed(6)).join(',');
   const hit=cache.get(key);
   if(hit && Date.now()-hit.time < 300000) return hit.route;
   const pending=inFlight.get(key);
   if(pending) return pending;
   if(inFlight.size >= 4) throw new RoutingError('Route search is busy. Please try again.',503);
   const task=(async()=>{
-    const route=await (await getRoadGraph()).routeAsync(origin,destination);
+    const route=await graph.routeAsync(origin,destination);
     if(cache.size >= 256) cache.delete(cache.keys().next().value!);
     cache.set(key,{time:Date.now(),route});
     return route;

@@ -47,3 +47,6 @@ pnpm-debug.log*
 *.pem
 *.ppk
 *.key
+
+# Admin road corrections are persistent server data, not deployment assets.
+data/routing/local-edits.json*

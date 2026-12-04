@@ -11,6 +11,7 @@ const nextConfig: NextConfig = {
     ] }];
   },
   outputFileTracingIncludes: {
+    '/api/admin/roads': ['./data/routing/kidapawan.graph.json'],
     '/api/directions': ['./data/routing/kidapawan.graph.json'],
     '/api/rides/request': ['./data/routing/kidapawan.graph.json']
   }
