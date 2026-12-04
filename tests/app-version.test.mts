@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import { NextRequest } from 'next/server';
+import { GET } from '../app/api/app-version/route';
+const req=(app:string)=>new NextRequest(`https://movsikel.com/api/app-version?app=${app}`);
+delete process.env.PASSENGER_MIN_BUILD;
+assert.equal((await (await GET(req('passenger'))).json()).data.minBuild,0);
+process.env.PASSENGER_MIN_BUILD='7'; process.env.DRIVER_MIN_BUILD='9';
+assert.equal((await (await GET(req('passenger'))).json()).data.minBuild,7);
+assert.equal((await (await GET(req('driver'))).json()).data.minBuild,9);
+assert.equal((await GET(req('admin'))).status,400);
+process.env.PASSENGER_MIN_BUILD='7.5';
+assert.equal((await GET(req('passenger'))).status,503);
+assert.match((await GET(req('driver'))).headers.get('cache-control')!,/no-store/);
+console.log('PASS: disabled defaults, independent minimums, invalid policy and no-store');
