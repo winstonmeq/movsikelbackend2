@@ -2,6 +2,7 @@ import { guardPlacesRequest } from '@/lib/placesGuard';
 import { NextRequest } from 'next/server';
 import { fail, ok } from '@/lib/http';
 import { isInsideKidapawan } from '@/lib/kidapawan';
+import { findNearestLandmark, formatLandmarkLabel } from '@/lib/landmarks';
 
 function cleanSessionToken(value: string | null) {
   const token = (value || '').trim();
@@ -45,11 +46,13 @@ export async function GET(req: NextRequest) {
       return fail('That location is outside the Kidapawan City service area.', 422);
     }
 
+    const nearest = await findNearestLandmark({ lat, lng }).catch(() => null);
+
     return ok({
       place: {
         placeId: place.place_id,
-        name: place.name,
-        address: place.formatted_address,
+        name: nearest ? nearest.landmark.name : place.name,
+        address: nearest ? formatLandmarkLabel(nearest.landmark) : place.formatted_address,
         lat,
         lng
       }
