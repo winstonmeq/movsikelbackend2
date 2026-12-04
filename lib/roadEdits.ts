@@ -16,7 +16,7 @@ export type RemovedEdge = z.infer<typeof removedEdgeSchema>;
 export const editSetSchema = z.object({
   baseHash: z.string().regex(/^[a-f0-9]{64}$/), revision: z.number().int().nonnegative(),
   roads: z.array(roadEditSchema).max(300),
-  removedEdges: z.array(removedEdgeSchema).max(500).default([]),
+  removedEdges: z.array(removedEdgeSchema).max(200000).default([]),
 });
 export type EditSet = z.infer<typeof editSetSchema>;
 let basePromise: Promise<{ data: GraphData; hash: string }> | undefined;

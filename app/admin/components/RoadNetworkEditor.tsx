@@ -168,6 +168,9 @@ export default function RoadNetworkEditor({ onDirtyChange }: { onDirtyChange: (d
     const selectedSet = new Set(selectedEdges.map(([a, b]) => `${a}:${b}`));
     const activeEdges = view.edges.filter(([a, b]) => !removedSet.has(`${Math.min(a, b)}:${Math.max(a, b)}`));
 
+    const bounds = map.current?.getBounds();
+    const inView = (pa: Pair, pb: Pair) => !bounds || bounds.contains(pa) || bounds.contains(pb);
+
     if (mode === 'remove') {
       for (const [a, b] of activeEdges) {
         const key = `${Math.min(a, b)}:${Math.max(a, b)}`;
@@ -179,7 +182,7 @@ export default function RoadNetworkEditor({ onDirtyChange }: { onDirtyChange: (d
       }
       for (const [a, b] of edits?.removedEdges || []) {
         const pa = nodes.current[a], pb = nodes.current[b];
-        if (pa && pb) {
+        if (pa && pb && inView(pa, pb)) {
           leaflet.polyline([pa, pb], { color: '#dc2626', weight: 6, dashArray: '6 6', opacity: .9 })
             .bindTooltip(`Removed (${a}–${b}) — click to restore`)
             .on('click', () => toggleRemoveEdge.current(a, b))
@@ -188,10 +191,12 @@ export default function RoadNetworkEditor({ onDirtyChange }: { onDirtyChange: (d
       }
     } else {
       leaflet.polyline(activeEdges.map(([a, b]) => [view.nodes[a], view.nodes[b]]), { color: '#2563eb', weight: 3, opacity: .75, interactive: false }).addTo(layer);
+      const visibleRemoved: [Pair, Pair][] = [];
       for (const [a, b] of edits?.removedEdges || []) {
         const pa = nodes.current[a], pb = nodes.current[b];
-        if (pa && pb) leaflet.polyline([pa, pb], { color: '#dc2626', weight: 3, dashArray: '6 6', opacity: .6, interactive: false }).addTo(layer);
+        if (pa && pb && inView(pa, pb)) visibleRemoved.push([pa, pb]);
       }
+      if (visibleRemoved.length) leaflet.polyline(visibleRemoved, { color: '#dc2626', weight: 3, dashArray: '6 6', opacity: .6, interactive: false }).addTo(layer);
       const activeNodeIds = new Set<number>();
       for (const [a, b] of activeEdges) { activeNodeIds.add(a); activeNodeIds.add(b); }
       for (const r of edits?.roads || []) { activeNodeIds.add(r.from); activeNodeIds.add(r.to); }
@@ -490,6 +495,19 @@ export default function RoadNetworkEditor({ onDirtyChange }: { onDirtyChange: (d
       {mode === 'remove' && (
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', padding: 12, marginTop: 10, background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 10 }}>
           <strong style={{ flex: 1, fontSize: 13 }}>{totalSelected} road{totalSelected === 1 ? '' : 's'} selected</strong>
+          <Button variant="ghost" disabled={busy || !view?.edges.length} onClick={() => {
+            if (!view) return;
+            const removedSet = new Set((edits?.removedEdges || []).map(([a, b]) => `${Math.min(a, b)}:${Math.max(a, b)}`));
+            const seen = new Set(selectedEdges.map(([a, b]) => `${a}:${b}`));
+            const next: [number, number][] = [...selectedEdges];
+            for (const [a, b] of view.edges) {
+              const min = Math.min(a, b), max = Math.max(a, b);
+              const key = `${min}:${max}`;
+              if (!removedSet.has(key) && !seen.has(key)) { seen.add(key); next.push([min, max]); }
+            }
+            setSelectedEdges(next);
+            setMessage(`Selected ${next.length} visible base road(s). Click Remove selected to delete them.`);
+          }}>Select all visible</Button>
           <Button variant="danger" disabled={busy || totalSelected === 0} onClick={() => {
             if (selectedEdges.length > 0) removeSelectedBaseEdges();
             if (selectedRoadIds.length > 0) removeLocalRoads(selectedRoadIds);

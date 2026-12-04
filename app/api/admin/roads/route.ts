@@ -56,7 +56,7 @@ export async function PUT(req: NextRequest) {
   return withAdmin(req, async admin => {
     try {
       const text = await req.text();
-      if (text.length > 2_000_000) return fail('Too many road points.', 413);
+      if (text.length > 10_000_000) return fail('Too many road points.', 413);
       const input = editSetSchema.safeParse(JSON.parse(text));
       if (!input.success) return fail('Invalid road corrections.', 400);
       return ok({ edits: await saveEdits(input.data, admin.sub) });
@@ -68,7 +68,7 @@ export async function POST(req: NextRequest) {
   return withAdmin(req, async () => {
     try {
       const text = await req.text();
-      if (text.length > 2_000_000) return fail('Too many road points.', 413);
+      if (text.length > 10_000_000) return fail('Too many road points.', 413);
       const input = z.object({ edits: editSetSchema, origin: point, destination: point }).safeParse(JSON.parse(text));
       if (!input.success) return fail('Invalid route preview.', 400);
       const base = await getBaseGraph();
