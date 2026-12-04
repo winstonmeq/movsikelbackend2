@@ -168,9 +168,6 @@ export default function RoadNetworkEditor({ onDirtyChange }: { onDirtyChange: (d
     const selectedSet = new Set(selectedEdges.map(([a, b]) => `${a}:${b}`));
     const activeEdges = view.edges.filter(([a, b]) => !removedSet.has(`${Math.min(a, b)}:${Math.max(a, b)}`));
 
-    const bounds = map.current?.getBounds();
-    const inView = (pa: Pair, pb: Pair) => !bounds || bounds.contains(pa) || bounds.contains(pb);
-
     if (mode === 'remove') {
       for (const [a, b] of activeEdges) {
         const key = `${Math.min(a, b)}:${Math.max(a, b)}`;
@@ -179,15 +176,6 @@ export default function RoadNetworkEditor({ onDirtyChange }: { onDirtyChange: (d
           .bindTooltip(isSelected ? `Selected (${a}–${b}) — click to unselect` : `Click to select (${a}–${b})`)
           .on('click', () => toggleSelectEdge.current(a, b))
           .addTo(layer);
-      }
-      for (const [a, b] of edits?.removedEdges || []) {
-        const pa = nodes.current[a], pb = nodes.current[b];
-        if (pa && pb && inView(pa, pb)) {
-          leaflet.polyline([pa, pb], { color: '#dc2626', weight: 6, dashArray: '6 6', opacity: .9 })
-            .bindTooltip(`Removed (${a}–${b}) — click to restore`)
-            .on('click', () => toggleRemoveEdge.current(a, b))
-            .addTo(layer);
-        }
       }
     } else {
       leaflet.polyline(activeEdges.map(([a, b]) => [view.nodes[a], view.nodes[b]]), { color: '#2563eb', weight: 3, opacity: .75, interactive: false }).addTo(layer);
