@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import RoadNetworkEditor from './components/RoadNetworkEditor';
 import { useRouter } from 'next/navigation';
 import { adminFetch, clearToken, getToken } from './lib/adminClient';
 import { Button, Card, Input, RoleTabs, StatusBadge, colors } from './lib/ui';
@@ -45,8 +44,7 @@ type PageMeta = {
 export default function AdminDashboard() {
   const router = useRouter();
   const [ready, setReady] = useState(false);
-  const [roadsDirty, setRoadsDirty] = useState(false);
-  const [tab, setTab] = useState<'overview' | 'users' | 'rides' | 'livemap' | 'ads' | 'wallet' | 'ratings' | 'analytics' | 'pricing' | 'roads'>('overview');
+  const [tab, setTab] = useState<'overview' | 'users' | 'rides' | 'livemap' | 'ads' | 'wallet' | 'ratings' | 'analytics' | 'pricing'>('overview');
 
   useEffect(() => {
     if (!getToken()) {
@@ -88,11 +86,7 @@ export default function AdminDashboard() {
       <div style={{ marginBottom: 20 }}>
         <RoleTabs
           value={tab}
-          onChange={(v) => {
-            if (v !== tab && tab === 'roads' && roadsDirty && !window.confirm('Discard unapplied road changes?')) return;
-            if (v !== tab) setRoadsDirty(false);
-            setTab(v as typeof tab);
-          }}
+          onChange={(v) => setTab(v as typeof tab)}
           options={[
             { label: 'Overview', value: 'overview' },
             { label: 'Users', value: 'users' },
@@ -103,7 +97,6 @@ export default function AdminDashboard() {
             { label: 'Wallet', value: 'wallet' },
             { label: 'Ratings', value: 'ratings' },
             { label: 'Pricing', value: 'pricing' },
-            { label: 'Road Network', value: 'roads' },
           ]}
         />
       </div>
@@ -117,7 +110,6 @@ export default function AdminDashboard() {
       {tab === 'wallet' && <Wallet />}
       {tab === 'ratings' && <Ratings />}
       {tab === 'pricing' && <Pricing />}
-      {tab === 'roads' && <RoadNetworkEditor onDirtyChange={setRoadsDirty} />}
     </div>
   );
 }
