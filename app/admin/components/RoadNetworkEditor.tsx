@@ -191,12 +191,6 @@ export default function RoadNetworkEditor({ onDirtyChange }: { onDirtyChange: (d
       }
     } else {
       leaflet.polyline(activeEdges.map(([a, b]) => [view.nodes[a], view.nodes[b]]), { color: '#2563eb', weight: 3, opacity: .75, interactive: false }).addTo(layer);
-      const visibleRemoved: [Pair, Pair][] = [];
-      for (const [a, b] of edits?.removedEdges || []) {
-        const pa = nodes.current[a], pb = nodes.current[b];
-        if (pa && pb && inView(pa, pb)) visibleRemoved.push([pa, pb]);
-      }
-      if (visibleRemoved.length) leaflet.polyline(visibleRemoved, { color: '#dc2626', weight: 3, dashArray: '6 6', opacity: .6, interactive: false }).addTo(layer);
       const activeNodeIds = new Set<number>();
       for (const [a, b] of activeEdges) { activeNodeIds.add(a); activeNodeIds.add(b); }
       for (const r of edits?.roads || []) { activeNodeIds.add(r.from); activeNodeIds.add(r.to); }
