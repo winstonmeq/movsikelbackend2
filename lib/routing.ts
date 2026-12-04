@@ -1,5 +1,6 @@
 ﻿import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
 export type Point = { lat: number; lng: number };
 type Edge = [number, number, number, number]; // from, to, meters, OSM way ID
@@ -18,8 +19,8 @@ export function meters(a: Point, b: Point) {
   return 12742000 * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 class Heap {
-  private values: [number,number][] = [];
-  push(item: [number,number]) {
+  private values: [number,number,number][] = [];
+  push(item: [number,number,number]) {
     let i = this.values.length; this.values.push(item);
     while (i > 0) {
       const p = (i-1)>>1;
@@ -56,13 +57,33 @@ export class RoadGraph {
   private grid = new Map<string,number[]>();
   private turns = new Map<number, GraphData['restrictions']>();
   private readonly cell = .002;
+  private components: Int32Array;
+  private heuristicScale = Infinity;
+  private readonly longitudeScale: number;
+  private planarDistance(a: Point, b: Point) {
+    return Math.hypot((a.lng-b.lng)*this.longitudeScale, a.lat-b.lat);
+  }
+  private component(node: number): number {
+    let root = node;
+    while (this.components[root] !== root) root = this.components[root];
+    while (this.components[node] !== node) {
+      const next = this.components[node]; this.components[node] = root; node = next;
+    }
+    return root;
+  }
   constructor(public readonly data: GraphData) {
     if (data.metadata.version !== 1 || !data.nodes.length || !data.edges.length) throw new Error('Invalid road graph');
     this.outgoing = data.nodes.map(() => []);
+    this.longitudeScale = Math.cos(Math.max(Math.abs(data.metadata.bounds.minLat), Math.abs(data.metadata.bounds.maxLat))*Math.PI/180);
+    this.components = Int32Array.from(data.nodes.map((_,i)=>i));
     data.edges.forEach((e,i) => {
       if (!data.nodes[e[0]] || !data.nodes[e[1]] || !Number.isFinite(e[2]) || e[2] <= 0) throw new Error('Invalid road edge');
       this.outgoing[e[0]].push(i);
       const a = this.point(e[0]), b = this.point(e[1]);
+      const length = this.planarDistance(a,b);
+      if (length > 0) this.heuristicScale = Math.min(this.heuristicScale, e[2]/length);
+      const fromRoot=this.component(e[0]), toRoot=this.component(e[1]);
+      if (fromRoot !== toRoot) this.components[fromRoot]=toRoot;
       for (let x = Math.floor(Math.min(a.lng,b.lng)/this.cell); x <= Math.floor(Math.max(a.lng,b.lng)/this.cell); x++) {
         for (let y = Math.floor(Math.min(a.lat,b.lat)/this.cell); y <= Math.floor(Math.max(a.lat,b.lat)/this.cell); y++) {
           const key = `${x},${y}`;
@@ -70,6 +91,11 @@ export class RoadGraph {
         }
       }
     });
+    // The minimum edge cost per projected unit is an admissible lower bound,
+    // including partial segments and synthetic/custom edge weights.
+    if (!Number.isFinite(this.heuristicScale)) this.heuristicScale=0;
+    this.heuristicScale *= 1-1e-10;
+    for (let node=0;node<data.nodes.length;node++) this.component(node);
     for (const rule of data.restrictions) {
       const rules = this.turns.get(rule[0]) || []; rules.push(rule); this.turns.set(rule[0], rules);
     }
@@ -107,7 +133,36 @@ export class RoadGraph {
     return (!only.length || only.some(matches)) && !rules.some(r=>r[3].startsWith('no_') && matches(r));
   }
   route(origin: Point, destination: Point): RoadRoute {
+    const search=this.search(origin,destination);
+    let result=search.next();
+    while(!result.done) result=search.next();
+    return result.value;
+  }
+  async routeAsync(origin: Point, destination: Point): Promise<RoadRoute> {
+    const search=this.search(origin,destination);
+    let result=search.next();
+    while(!result.done) {
+      await yieldToEventLoop();
+      result=search.next();
+    }
+    return result.value;
+  }
+  private *search(origin: Point, destination: Point): Generator<void,RoadRoute> {
     const starts=this.snaps(origin), ends=this.snaps(destination);
+    const endComponents=new Set(ends.map(s=>this.component(this.data.edges[s.edge][0])));
+    if (!starts.some(s=>endComponents.has(this.component(this.data.edges[s.edge][0])))) {
+      throw new RoutingError('No connected road route found between these locations.');
+    }
+    const heuristics=new Map<number,number>();
+    const heuristic=(node:number) => {
+      let value=heuristics.get(node);
+      if(value === undefined) {
+        const point=this.point(node);
+        value=Math.min(...ends.map(s=>this.planarDistance(point,s.point)))*this.heuristicScale;
+        heuristics.set(node,value);
+      }
+      return value;
+    };
     const heap=new Heap(), costs=new Map<number,number>();
     const parents=new Map<number,{previous?:number; start?:Snap}>();
     let best=Infinity, finalState: number|undefined, finalStart: Snap|undefined, finalEnd: Snap|undefined;
@@ -130,20 +185,29 @@ export class RoadGraph {
       const remaining=(1-start.fraction)*edge[2];
       const state=remaining < 1e-6 ? this.data.edges.length+edge[1] : start.edge;
       if (remaining < (costs.get(state) ?? Infinity)) {
-        costs.set(state,remaining); parents.set(state,{start}); heap.push([remaining,state]);
+        costs.set(state,remaining); parents.set(state,{start}); heap.push([remaining+heuristic(edge[1]),state,remaining]);
       }
       if (start.fraction < 1e-9) {
         const state=this.data.edges.length+edge[0];
-        costs.set(state,0); parents.set(state,{start}); heap.push([0,state]);
+        costs.set(state,0); parents.set(state,{start}); heap.push([heuristic(edge[0]),state,0]);
       }
     }
     let visited=0;
-    const deadline=performance.now()+250;
+    let sliceStart=performance.now(), activeMs=0;
     while(heap.size) {
-      const [cost,state]=heap.pop()!;
+      const [priority,state,cost]=heap.pop()!;
       if(cost !== costs.get(state)) continue;
-      if(cost >= best) break;
-      if(++visited > 250000 || (visited%512 === 0 && performance.now() > deadline)) throw new RoutingError('Route search is busy. Please try again.',503);
+      if(priority >= best) break;
+      if(++visited > 500000) throw new RoutingError('Route search is busy. Please try again.',503);
+      if(visited%512 === 0) {
+        const elapsed=performance.now()-sliceStart;
+        if(activeMs+elapsed > 1000) throw new RoutingError('Route search is busy. Please try again.',503);
+        if(elapsed >= 8) {
+          activeMs+=elapsed;
+          yield; // API searches allow other requests/heartbeats between slices.
+          sliceStart=performance.now();
+        }
+      }
       const node=state >= this.data.edges.length ? state-this.data.edges.length : this.data.edges[state][1];
       for(const end of terminals.get(node)||[]) {
         if(end.fraction > 1e-9 && !this.allowed(state,end.edge)) continue;
@@ -154,7 +218,7 @@ export class RoadGraph {
         if(!this.allowed(state,next)) continue;
         const total=cost+this.data.edges[next][2];
         if(total >= best || total >= (costs.get(next) ?? Infinity)) continue;
-        costs.set(next,total);parents.set(next,{previous:state});heap.push([total,next]);
+        costs.set(next,total);parents.set(next,{previous:state});heap.push([total+heuristic(this.data.edges[next][1]),next,total]);
       }
     }
     if(!Number.isFinite(best) || !finalEnd) throw new RoutingError('No connected road route found between these locations.');
@@ -189,12 +253,20 @@ export function getRoadGraph() {
   return graphPromise;
 }
 const cache=new Map<string,{time:number;route:RoadRoute}>();
+const inFlight=new Map<string,Promise<RoadRoute>>();
 export async function findRoadRoute(origin:Point,destination:Point) {
   const key=[origin.lat,origin.lng,destination.lat,destination.lng].map(n=>n.toFixed(6)).join(',');
   const hit=cache.get(key);
   if(hit && Date.now()-hit.time < 300000) return hit.route;
-  const route=(await getRoadGraph()).route(origin,destination);
-  if(cache.size >= 256) cache.delete(cache.keys().next().value!);
-  cache.set(key,{time:Date.now(),route});
-  return route;
+  const pending=inFlight.get(key);
+  if(pending) return pending;
+  if(inFlight.size >= 4) throw new RoutingError('Route search is busy. Please try again.',503);
+  const task=(async()=>{
+    const route=await (await getRoadGraph()).routeAsync(origin,destination);
+    if(cache.size >= 256) cache.delete(cache.keys().next().value!);
+    cache.set(key,{time:Date.now(),route});
+    return route;
+  })();
+  inFlight.set(key,task);
+  try { return await task; } finally { inFlight.delete(key); }
 }

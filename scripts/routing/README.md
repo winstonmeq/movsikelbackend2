@@ -21,7 +21,7 @@ Deploy the backend and graph together before releasing the updated mobile apps. 
 
 Authenticated `GET /api/directions` accepts `originLat`, `originLng`, `destinationLat`, `destinationLng`. It returns `data.route` with distanceMeters, estimated durationSeconds, coordinates as `[latitude, longitude]`, snapped endpoints and snap offsets. Coordinates follow roads; off-road connectors are not included. Pins farther than 150 metres from the nearest accessible road, disconnected routes and out-of-coverage locations return 422. There is no straight-line fallback. Search timeout/load failure returns 503. Duration assumes 20 km/h, not live traffic.
 
-For standard bookings, `/api/rides/request` recomputes road distance and fare on the server rather than trusting mobile-supplied distance. Shared pickup-only rides keep their existing behavior. Mobile route refresh is throttled; the route endpoint is limited to 30 requests/minute per user. Routing remains synchronous within each backend process with a 250 ms search budget, so sample latency is not a concurrency/load-test guarantee.
+For standard bookings, `/api/rides/request` recomputes road distance and fare on the server rather than trusting mobile-supplied distance. Shared pickup-only rides keep their existing behavior. Mobile route refresh is throttled; the route endpoint is limited to 30 requests/minute per user. Routing uses A* with an admissible distance lower bound and rejects disconnected road components before searching. API searches yield to the event loop after approximately 8 ms of search work, with a 1,000 ms active-search budget and a bounded state count. Sample latency is not a concurrency/load-test guarantee.
 
 ## Local verification
 

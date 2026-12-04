@@ -12,3 +12,13 @@ for(const [a,b] of samples){
  console.log(JSON.stringify({a,b,ms:Math.round(performance.now()-start),distance:r.distanceMeters,geometry:Math.round(geometry),points:r.coordinates.length,snap:[r.originSnapMeters,r.destinationSnapMeters]}));}
  catch(e){console.log(JSON.stringify({a,b,ms:Math.round(performance.now()-start),error:e.message}));}
 }
+
+let ok=0, disconnected=0, busy=0, maxMs=0;
+for(let i=0;i<30;i++) {
+ const [lat,lng]=graph.data.nodes[(i*5279+4000)%graph.data.nodes.length];
+ const started=performance.now();
+ try { await graph.routeAsync({lat:7.008,lng:125.09},{lat,lng}); ok++; }
+ catch(error) { if(error instanceof Error && error.message.includes('busy')) busy++; else disconnected++; }
+ maxMs=Math.max(maxMs,performance.now()-started);
+}
+console.log(JSON.stringify({wideAreaSamples:30,ok,disconnected,busy,maxMs:Math.round(maxMs)}));
