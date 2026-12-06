@@ -4,8 +4,8 @@ import { User } from '@/models/User';
 
 /** A driver counts as online only if online:true AND seen within this window. */
 export function onlineFreshnessMs() {
-  const configured = Number(process.env.DRIVER_ONLINE_WINDOW_MS || 120000);
-  return Number.isFinite(configured) && configured > 0 ? configured : 120000;
+  const configured = Number(process.env.DRIVER_ONLINE_WINDOW_MS || 300000);
+  return Number.isFinite(configured) && configured > 0 ? configured : 300000;
 }
 
 export function isDriverOnline(driver: { online?: boolean; lastSeenAt?: Date | string | null }, now = new Date()) {
