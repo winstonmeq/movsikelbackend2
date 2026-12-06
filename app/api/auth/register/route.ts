@@ -16,10 +16,10 @@ const schema = z.object({
   phone: z.string().trim().min(6, 'Phone number must be at least 6 digits.').max(32),
   password: z.string().min(6, 'Password must be at least 6 characters.').max(256),
   role: z.enum(['passenger', 'driver'], { error: 'Role must be passenger or driver.' }),
-  vehicleType: z.string().trim().optional(),
-  plateNumber: z.string().trim().optional(),
-  tricycleNumber: z.string().trim().optional(),
-  referralCode: z.string().trim().toUpperCase().optional(),
+  vehicleType: z.string().trim().nullish().transform((v) => v || undefined),
+  plateNumber: z.string().trim().nullish().transform((v) => v || undefined),
+  tricycleNumber: z.string().trim().nullish().transform((v) => v || undefined),
+  referralCode: z.string().trim().toUpperCase().nullish().transform((v) => v || undefined),
 });
 
 function formatValidationError(error: z.ZodError) {
