@@ -20,6 +20,15 @@ const schema = z.object({
   plateNumber: z.string().trim().nullish().transform((v) => v || undefined),
   tricycleNumber: z.string().trim().nullish().transform((v) => v || undefined),
   referralCode: z.string().trim().toUpperCase().nullish().transform((v) => v || undefined),
+}).superRefine((data, ctx) => {
+  if (data.role === 'driver') {
+    if (!data.plateNumber) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['plateNumber'], message: 'Plate number is required for drivers.' });
+    }
+    if (!data.tricycleNumber) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['tricycleNumber'], message: 'Tricycle body number is required for drivers.' });
+    }
+  }
 });
 
 function formatValidationError(error: z.ZodError) {
