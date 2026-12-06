@@ -13,7 +13,7 @@ redis.on('error', (err) => {
 
 export default redis;
 
-export const DRIVER_LOCATION_TTL = 180;
+export const DRIVER_LOCATION_TTL = 600;
 const DRIVER_LOCATION_PREFIX = 'driver:location:';
 const DRIVER_GEO_KEY = 'drivers:geo';
 const DRIVER_RESERVATION_PREFIX = 'driver:reserved:';
