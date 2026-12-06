@@ -66,7 +66,16 @@ export async function emitToUser(
       android: {
         priority: 'high',
         ...(notification
-          ? { notification: { channelId: 'ride_alerts', sound: 'default' } }
+          ? {
+              notification: {
+                channelId: 'ride_alerts',
+                sound: 'default',
+                priority: event === 'ride:request' ? 'max' : 'high',
+                visibility: 'public',
+                defaultSound: true,
+                defaultVibrateTimings: true,
+              },
+            }
           : {}),
       },
       apns: {

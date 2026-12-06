@@ -19,6 +19,8 @@ export interface IUser {
   tricycleNumber?: string;
   online: boolean;
   lastSeenAt?: Date;
+  missedOffersCount?: number;
+  declinedOffersCount?: number;
   currentLocation?: {
     type: 'Point';
     coordinates: [number, number];
@@ -57,6 +59,8 @@ const userSchema = new mongoose.Schema<IUser>(
     tricycleNumber: { type: String },
     online: { type: Boolean, default: false, index: true },
     lastSeenAt: { type: Date, index: true },
+    missedOffersCount: { type: Number, default: 0 },
+    declinedOffersCount: { type: Number, default: 0 },
     currentLocation: { type: pointSchema },
     heading: { type: Number },
     referralCode: { type: String, sparse: true, index: true, trim: true },

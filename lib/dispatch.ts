@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { onlineDriverFilter } from '@/lib/account';
 import { emitToUsers, emitToUser } from '@/lib/realtime';
 import redis, {
+  deleteDriverLocation,
   getNearbyOnlineDriverLocations,
   releaseDriverReservations,
   reservedDriverIdSet,
@@ -359,6 +360,7 @@ async function applyStage(rideId: string, index: number) {
   await releaseDriverReservations(expiredOfferDriverIds, rideId);
   if (expiredOfferDriverIds.length > 0) {
     emitToUsers(expiredOfferDriverIds, 'ride:update', { ride: updated, offerExpired: true });
+    await recordMissedOffers(expiredOfferDriverIds);
   }
 
   emitToUsers(slice.map(String), 'ride:request', { ride: updated }, {
@@ -366,6 +368,44 @@ async function applyStage(rideId: string, index: number) {
     body: 'A passenger nearby is requesting a ride. Tap to view.'
   });
   return updated;
+}
+
+const MAX_MISSED_OFFERS = 12;
+const MAX_DECLINED_OFFERS = 10;
+
+async function recordMissedOffers(driverIds: string[]) {
+  if (driverIds.length === 0) return;
+  for (const id of driverIds) {
+    const updated = await User.findByIdAndUpdate(
+      id,
+      { $inc: { missedOffersCount: 1 } },
+      { returnDocument: 'after' }
+    ).select('online missedOffersCount').lean();
+    if (updated?.online && (updated.missedOffersCount ?? 0) >= MAX_MISSED_OFFERS) {
+      await User.findByIdAndUpdate(id, { $set: { online: false, missedOffersCount: 0 } });
+      await deleteDriverLocation(id).catch(() => {});
+      emitToUser(id, 'driver:auto_offline', { reason: 'missed_offers', limit: MAX_MISSED_OFFERS }, {
+        title: 'You are now offline',
+        body: `You missed ${MAX_MISSED_OFFERS} ride offers in a row. Tap Go Online when ready.`
+      });
+    }
+  }
+}
+
+async function recordDeclinedOffer(driverId: string) {
+  const updated = await User.findByIdAndUpdate(
+    driverId,
+    { $inc: { declinedOffersCount: 1 } },
+    { returnDocument: 'after' }
+  ).select('online declinedOffersCount').lean();
+  if (updated?.online && (updated.declinedOffersCount ?? 0) >= MAX_DECLINED_OFFERS) {
+    await User.findByIdAndUpdate(driverId, { $set: { online: false, declinedOffersCount: 0 } });
+    await deleteDriverLocation(driverId).catch(() => {});
+    emitToUser(driverId, 'driver:auto_offline', { reason: 'declined_offers', limit: MAX_DECLINED_OFFERS }, {
+      title: 'You are now offline',
+      body: `You declined ${MAX_DECLINED_OFFERS} ride offers in a row. Tap Go Online when ready.`
+    });
+  }
 }
 
 /** Starts dispatch at stage 0 (the first batch). */
@@ -476,6 +516,7 @@ export async function advanceDispatchOnDecline(rideId: string, declinerId: strin
   if (!ride || ride.status !== 'requested') return ride;
 
   await releaseDriverReservations([declinerId], rideId);
+  await recordDeclinedOffer(declinerId);
 
   const current = (ride.currentOfferDriverIds || []).map(String);
   if (current.length > 0) return ride;
